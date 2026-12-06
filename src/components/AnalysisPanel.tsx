@@ -573,23 +573,35 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
               Наведите курсор на выделенный фрагмент, чтобы увидеть причину замечания
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowHighlights((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-          >
-            {showHighlights ? (
-              <>
-                <EyeOff className="h-3.5 w-3.5 text-slate-500" />
-                <span>Скрыть подсветку</span>
-              </>
-            ) : (
-              <>
-                <Eye className="h-3.5 w-3.5 text-slate-500" />
-                <span>Показать подсветку</span>
-              </>
+          <div className="flex items-center gap-2">
+            {!aiResult && onRunAnalysis && (
+              <button
+                type="button"
+                onClick={() => handleRunClick(Boolean(error))}
+                disabled={isAnalyzing}
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
+              >
+                {isAnalyzing ? "Анализируем..." : error ? "Повторить анализ" : "Запустить анализ"}
+              </button>
             )}
-          </button>
+            <button
+              type="button"
+              onClick={() => setShowHighlights((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              {showHighlights ? (
+                <>
+                  <EyeOff className="h-3.5 w-3.5 text-slate-500" />
+                  <span>Скрыть подсветку</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3.5 w-3.5 text-slate-500" />
+                  <span>Показать подсветку</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         <div className="px-5 py-2.5 border-b border-slate-100 flex flex-wrap items-center gap-4 text-[11px] text-slate-600">
@@ -602,7 +614,14 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
             </span>
           ))}
           <span className="ml-auto text-slate-500 tabular-nums">
-            Выделено фрагментов: {aiResult ? aiResult.issues.length : "—"}
+            Выделено фрагментов:{" "}
+            {isAnalyzing
+              ? "анализируется"
+              : aiResult
+                ? aiResult.issues.length
+                : error
+                  ? "ошибка анализа"
+                  : "анализ не запускался"}
           </span>
         </div>
 

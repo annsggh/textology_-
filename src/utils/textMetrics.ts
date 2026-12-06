@@ -312,7 +312,7 @@ export function analyzeTextMetrics(text: string): TextMetricsAnalysis {
 export function compareTextMetrics(
   source: TextMetricsAnalysis,
   edited: TextMetricsAnalysis,
-  _toolUsed: ToolId,
+  toolUsed: ToolId,
   _category: DocumentCategory
 ): MetricsComparisonReport {
   const wordDelta = edited.wordCount - source.wordCount;
@@ -327,6 +327,12 @@ export function compareTextMetrics(
 
   const formatSigned = (n: number, suffix = "") =>
     n > 0 ? `+${n}${suffix}` : n < 0 ? `${n}${suffix}` : `0${suffix}`;
+  const volumeInterpretation =
+    toolUsed === "shorten"
+      ? wordDelta < 0
+        ? `Число слов сократилось на ${Math.abs(wordDelta)}.`
+        : "В режиме «Сокращение» число слов не уменьшилось; проверьте результат."
+      : "Фактическая разница в длине текста.";
 
   const items: MetricsComparisonItem[] = [
     {
@@ -335,7 +341,7 @@ export function compareTextMetrics(
       sourceValue: `${source.wordCount} сл. · ${source.charCount} зн.`,
       editedValue: `${edited.wordCount} сл. · ${edited.charCount} зн.`,
       deltaLabel: `${formatSigned(wordDelta, " сл.")} (${formatSigned(charDelta, " зн.")})`,
-      interpretation: "Фактическая разница в длине текста.",
+      interpretation: volumeInterpretation,
       tone: "neutral",
     },
     {

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Check, Save } from "lucide-react";
 import {
   DOCUMENT_CATEGORIES,
@@ -95,6 +95,17 @@ export const EditorPage: React.FC<EditorPageProps> = ({
     activeAnalysisTarget === "edited" && result?.editedText ? result.editedText : sourceText;
   const activeAnalysisEntry =
     activeAnalysisTarget === "edited" ? editedAnalysisEntry : sourceAnalysisEntry;
+
+  useEffect(() => {
+    if (
+      displayMode !== "analysis" ||
+      !activeAnalysisText.trim() ||
+      activeAnalysisEntry
+    ) {
+      return;
+    }
+    onRunAnalysis(activeAnalysisText);
+  }, [activeAnalysisEntry, activeAnalysisText, displayMode, onRunAnalysis]);
 
   return (
     <div className="px-4 sm:px-6 py-4 sm:py-5 space-y-4 max-w-[1600px] mx-auto">

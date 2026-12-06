@@ -27,3 +27,35 @@ test("compares Russian text metrics as neutral counts, not quality judgments", (
     /не оценивает уместность/
   );
 });
+
+test("reports whether the explicit shorten mode actually reduces word count", () => {
+  const source = analyzeTextMetrics(
+    "Исследование показывает важный результат в рассматриваемой области."
+  );
+  const longer = analyzeTextMetrics(
+    "Результаты проведённого исследования показывают важный результат в рассматриваемой области."
+  );
+  const shorter = analyzeTextMetrics("Исследование показывает результат в этой области.");
+
+  const longerReport = compareTextMetrics(
+    source,
+    longer,
+    "shorten",
+    "Курсовая работа"
+  );
+  const shorterReport = compareTextMetrics(
+    source,
+    shorter,
+    "shorten",
+    "Курсовая работа"
+  );
+
+  assert.match(
+    longerReport.items.find((item) => item.id === "volume")?.interpretation ?? "",
+    /число слов не уменьшилось/
+  );
+  assert.match(
+    shorterReport.items.find((item) => item.id === "volume")?.interpretation ?? "",
+    /сократилось на/
+  );
+});
