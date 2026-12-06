@@ -9,16 +9,16 @@ import {
   Loader2,
   RefreshCw,
   ScanSearch,
-  ShieldCheck,
 } from "lucide-react";
 import type { DocumentCategory, ToolId } from "../types/textology";
+import type { EditorialIssue, EditorialIssueCategory } from "../types/textology";
 import {
   analyzeTextMetrics,
   compareTextMetrics,
   hashTextVersion,
-  lightStemRu,
   type VersionedAnalysisEntry,
 } from "../utils/textMetrics";
+import { isValidEditorialIssueRange } from "../utils/editorialIssues";
 
 interface AnalysisPanelProps {
   text: string;
@@ -29,44 +29,42 @@ interface AnalysisPanelProps {
   toolUsed?: ToolId;
   documentCategory?: DocumentCategory;
   onSendToEditor?: (text: string) => void;
+  onSelectIssue?: (issue: EditorialIssue) => void;
 }
 
 interface HighlightSpan {
   start: number;
   end: number;
-  kind: "quote" | "cliche" | "repeat";
-  reason: string;
+  issue: EditorialIssue;
 }
 
-function getWaterLevel(percent: number): { label: string; toneClass: string } {
-  if (percent <= 18) {
-    return { label: "Плотный текст", toneClass: "text-teal-800" };
-  }
-  if (percent <= 32) {
-    return { label: "Умеренная вода", toneClass: "text-slate-700" };
-  }
-  return { label: "Высокая водность", toneClass: "text-amber-800" };
-}
+const ISSUE_CATEGORY_LABELS: Record<EditorialIssueCategory, string> = {
+  spelling: "Орфография",
+  punctuation: "Пунктуация",
+  grammar: "Грамматика",
+  style: "Стиль",
+  repetition: "Повтор",
+  boilerplate: "Канцеляризм / шаблон",
+  logic: "Логика / смысл",
+  clarity: "Ясность",
+};
 
-function getSpamLevel(percent: number): { label: string; toneClass: string } {
-  if (percent <= 25) {
-    return { label: "Норма", toneClass: "text-teal-800" };
-  }
-  if (percent <= 45) {
-    return { label: "Повышена", toneClass: "text-amber-800" };
-  }
-  return { label: "Переспам", toneClass: "text-rose-800" };
-}
+const ISSUE_CATEGORY_CLASSES: Record<EditorialIssueCategory, string> = {
+  spelling: "bg-rose-100 text-rose-950 border-rose-400",
+  punctuation: "bg-orange-100 text-orange-950 border-orange-400",
+  grammar: "bg-amber-100 text-amber-950 border-amber-400",
+  style: "bg-violet-100 text-violet-950 border-violet-400",
+  repetition: "bg-cyan-100 text-cyan-950 border-cyan-400",
+  boilerplate: "bg-fuchsia-100 text-fuchsia-950 border-fuchsia-400",
+  logic: "bg-red-100 text-red-950 border-red-500",
+  clarity: "bg-blue-100 text-blue-950 border-blue-400",
+};
 
-function getAiTone(prob: number): { barClass: string; textClass: string } {
-  if (prob < 35) {
-    return { barClass: "bg-teal-600", textClass: "text-teal-800" };
-  }
-  if (prob < 65) {
-    return { barClass: "bg-amber-500", textClass: "text-amber-800" };
-  }
-  return { barClass: "bg-rose-600", textClass: "text-rose-800" };
-}
+const ISSUE_SEVERITY_LABELS = {
+  low: "Незначительное",
+  medium: "Умеренное",
+  high: "Существенное",
+} as const;
 
 function formatAnalyzedTimestamp(iso: string): string {
   try {
@@ -82,94 +80,6 @@ function formatAnalyzedTimestamp(iso: string): string {
   }
 }
 
-function buildProblemSpans(
-  text: string,
-  cliches: string[],
-  overusedWords: Array<{ word: string; count: number }>,
-  quotes: Array<{ quote: string; indicator: string }>
-): HighlightSpan[] {
-  if (!text) return [];
-  const lower = text.toLowerCase().replace(/ё/g, "е");
-  const candidates: HighlightSpan[] = [];
-
-  // 1. Gemini-flagged quotes (highest priority)
-  for (const item of quotes) {
-    const q = item.quote.trim();
-    if (q.length < 4) continue;
-    const qNorm = q.toLowerCase().replace(/ё/g, "е");
-    let pos = lower.indexOf(qNorm);
-    while (pos !== -1) {
-      candidates.push({
-        start: pos,
-        end: pos + q.length,
-        kind: "quote",
-        reason: `Признак шаблонности: ${item.indicator}`,
-      });
-      pos = lower.indexOf(qNorm, pos + q.length);
-    }
-  }
-
-  // 2. Boilerplate clichés
-  for (const cliche of cliches) {
-    const cNorm = cliche.toLowerCase().replace(/ё/g, "е");
-    let pos = lower.indexOf(cNorm);
-    while (pos !== -1) {
-      candidates.push({
-        start: pos,
-        end: pos + cliche.length,
-        kind: "cliche",
-        reason: `Шаблонная вводная конструкция: «${cliche}»`,
-      });
-      pos = lower.indexOf(cNorm, pos + cliche.length);
-    }
-  }
-
-  // 3. Overused stems
-  if (overusedWords.length > 0) {
-    const stemMap = new Map<string, { word: string; count: number }>();
-    for (const kw of overusedWords) {
-      stemMap.set(lightStemRu(kw.word), kw);
-    }
-    const wordRegex = /[А-Яа-яЁёA-Za-z]+(?:-[А-Яа-яЁёA-Za-z]+)*/g;
-    let match: RegExpExecArray | null;
-    while ((match = wordRegex.exec(text)) !== null) {
-      const stem = lightStemRu(match[0]);
-      const kw = stemMap.get(stem);
-      if (kw) {
-        candidates.push({
-          start: match.index,
-          end: match.index + match[0].length,
-          kind: "repeat",
-          reason: `Частый повтор основы «${kw.word}» (${kw.count} раз)`,
-        });
-      }
-    }
-  }
-
-  // Resolve overlaps by priority: quote > cliche > repeat, then earlier start
-  const priority: Record<HighlightSpan["kind"], number> = {
-    quote: 3,
-    cliche: 2,
-    repeat: 1,
-  };
-  candidates.sort((a, b) => {
-    if (priority[b.kind] !== priority[a.kind]) {
-      return priority[b.kind] - priority[a.kind];
-    }
-    return a.start - b.start;
-  });
-
-  const accepted: HighlightSpan[] = [];
-  for (const span of candidates) {
-    const overlaps = accepted.some((acc) => span.start < acc.end && span.end > acc.start);
-    if (!overlaps) {
-      accepted.push(span);
-    }
-  }
-
-  return accepted.sort((a, b) => a.start - b.start);
-}
-
 export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
   text,
   title,
@@ -179,6 +89,7 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
   toolUsed,
   documentCategory = "Курсовая работа",
   onSendToEditor,
+  onSelectIssue,
 }) => {
   const [showHighlights, setShowHighlights] = useState(true);
   const [highlightOffset, setHighlightOffset] = useState(0);
@@ -186,8 +97,6 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
   const deferredText = useDeferredValue(text);
   const currentHash = useMemo(() => (text.trim() ? hashTextVersion(text) : ""), [text]);
   const metrics = useMemo(() => analyzeTextMetrics(deferredText), [deferredText]);
-  const waterStatus = getWaterLevel(metrics.waterPercent);
-  const spamStatus = getSpamLevel(metrics.spamPercent);
 
   // Strict version binding: never display AI output that does not match current text hash
   const isMatchingVersion = Boolean(analysisEntry && analysisEntry.textHash === currentHash);
@@ -221,18 +130,39 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
   );
 
   const highlightSpans = useMemo(() => {
-    if (!showHighlights) return [];
-    const overused = metrics.topKeywords.filter((k) => k.isOverused);
-    const quotes =
-      aiResult?.aiIndicators
-        .filter((i) => i.quote.trim().length > 0)
-        .map((i) => ({ quote: i.quote, indicator: i.indicator })) || [];
-    return buildProblemSpans(highlightSlice, metrics.clichesFound, overused, quotes).slice(0, 400);
-  }, [aiResult, highlightSlice, metrics.clichesFound, metrics.topKeywords, showHighlights]);
+    if (!showHighlights || !aiResult) return [];
+    const sliceEnd = safeHighlightOffset + highlightSlice.length;
+    const candidates = aiResult.issues
+      .filter(
+        (issue) =>
+          isValidEditorialIssueRange(deferredText, issue) &&
+          issue.start >= safeHighlightOffset &&
+          issue.end <= sliceEnd
+      )
+      .sort((a, b) => a.start - b.start || b.end - a.end);
+    const nonOverlapping = candidates.reduce<EditorialIssue[]>((accepted, issue) => {
+      const previous = accepted[accepted.length - 1];
+      if (!previous || issue.start >= previous.end) accepted.push(issue);
+      return accepted;
+    }, []);
+    return nonOverlapping
+      .map((issue) => ({
+        start: issue.start - safeHighlightOffset,
+        end: issue.end - safeHighlightOffset,
+        issue,
+      }));
+  }, [aiResult, deferredText, highlightSlice.length, safeHighlightOffset, showHighlights]);
 
   const handleRunClick = (force: boolean) => {
     if (!text.trim() || !onRunAnalysis) return;
     onRunAnalysis(text, force);
+  };
+
+  const navigateToIssue = (issue: EditorialIssue) => {
+    if (deferredText.length > HIGHLIGHT_WINDOW_CHARS) {
+      setHighlightOffset(Math.floor(issue.start / HIGHLIGHT_WINDOW_CHARS) * HIGHLIGHT_WINDOW_CHARS);
+    }
+    onSelectIssue?.(issue);
   };
 
   if (!text.trim()) {
@@ -240,8 +170,7 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
         <p className="text-sm font-semibold text-slate-900">Нет текста для анализа</p>
         <p className="text-xs text-slate-500 max-w-md mx-auto">
-          Вставьте фрагмент академического текста, чтобы рассчитать водность, заспамленность,
-          ключевые слова и выполнить стилометрический AI-анализ.
+          Вставьте академический текст для локальных подсчётов и редакторского анализа.
         </p>
       </div>
     );
@@ -253,11 +182,11 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
           <h2 className="text-sm font-semibold text-slate-900">
-            {title || "Анализ стиля, повторов и SEO-метрик"}
+            {title || "Анализ текста и редакторские замечания"}
           </h2>
           <p className="text-xs text-slate-500 tabular-nums">
             {metrics.wordCount} слов · {metrics.charCount} символов ({metrics.charNoSpaces} без
-            пробелов) · {metrics.sentenceCount} предложений
+            пробелов) · {metrics.sentenceCount} предложений по эвристическому подсчёту
           </p>
           <p className="text-[11px] text-slate-500 tabular-nums">
             {isAnalyzing
@@ -310,14 +239,12 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
         </div>
       </div>
 
-      {/* 4 Primary KPI Metrics (Level A instant + Level B orientation) */}
+      {/* One count from validated findings plus three descriptive local text metrics */}
       <div className="bg-white border border-slate-200 rounded-xl p-5">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
-          {/* 1. Stylometric Orientation */}
+          {/* 1. Exact, source-bound editorial findings */}
           <div className="pt-1 sm:pt-0 sm:pr-5 space-y-2">
-            <div className="text-xs font-medium text-slate-500">
-              Ориентир шаблонности (ИИ)
-            </div>
+            <div className="text-xs font-medium text-slate-500">Точные замечания</div>
             {isAnalyzing ? (
               <div className="space-y-1.5">
                 <div className="h-7 w-24 bg-slate-100 rounded animate-pulse" />
@@ -325,26 +252,11 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
               </div>
             ) : aiResult ? (
               <>
-                <div className="flex items-baseline gap-2">
-                  <span
-                    className={`text-2xl font-bold tabular-nums ${
-                      getAiTone(aiResult.aiProbability).textClass
-                    }`}
-                  >
-                    {aiResult.aiProbability}%
-                  </span>
-                  <span className="text-xs font-medium text-slate-600 truncate">
-                    {aiResult.verdictLabel}
-                  </span>
-                </div>
-                <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full ${getAiTone(aiResult.aiProbability).barClass}`}
-                    style={{ width: `${aiResult.aiProbability}%` }}
-                  />
+                <div className="text-2xl font-bold text-slate-900 tabular-nums">
+                  {aiResult.issues.length}
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  Не является доказательством авторства
+                  Точные цитаты с проверенными диапазонами
                 </div>
               </>
             ) : (
@@ -357,42 +269,41 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
             )}
           </div>
 
-          {/* 2. Water */}
+          {/* 2. Local stop-word count */}
           <div className="pt-4 sm:pt-0 sm:px-5 space-y-1.5">
-            <div className="text-xs font-medium text-slate-500">Водность текста</div>
+            <div className="text-xs font-medium text-slate-500">
+              Служебные и короткие слова
+            </div>
             <div className="flex items-baseline gap-2">
               <span className="text-2xl font-bold text-slate-900 tabular-nums">
                 {metrics.waterPercent}%
               </span>
-              <span className={`text-xs font-semibold ${waterStatus.toneClass}`}>
-                {waterStatus.label}
-              </span>
             </div>
             <div className="text-[11px] text-slate-500 tabular-nums">
-              {metrics.waterCount} стоп-слов · {metrics.clichesFound.length} шаблонных связок
+              {metrics.waterCount} из {metrics.wordCount} слов по локальному списку
             </div>
           </div>
 
-          {/* 3. Spam / Keyword Stuffing */}
+          {/* 3. Local stem repetition heuristic */}
           <div className="pt-4 sm:pt-0 sm:px-5 space-y-1.5">
-            <div className="text-xs font-medium text-slate-500">Заспамленность (SEO)</div>
+            <div className="text-xs font-medium text-slate-500">
+              Индекс повторяемости основ
+            </div>
             <div className="flex items-baseline gap-2">
               <span className="text-2xl font-bold text-slate-900 tabular-nums">
                 {metrics.spamPercent}%
               </span>
-              <span className={`text-xs font-semibold ${spamStatus.toneClass}`}>
-                {spamStatus.label}
-              </span>
             </div>
             <div className="text-[11px] text-slate-500 tabular-nums">
-              Классическая тошнота: {metrics.classicNausea} · Академ.:{" "}
-              {metrics.academicNauseaPercent}%
+              Локальная эвристика, не оценка качества или SEO
             </div>
           </div>
 
-          {/* 4. Lexical Diversity & Rhythm */}
+          {/* 4. Stem diversity */}
           <div className="pt-4 sm:pt-0 sm:pl-5 space-y-1.5">
-            <div className="text-xs font-medium text-slate-500">Лексическое разнообразие</div>
+            <div className="text-xs font-medium text-slate-500">
+              Разнообразие основ (эвристика)
+            </div>
             <div className="flex items-baseline gap-2">
               <span className="text-2xl font-bold text-slate-900 tabular-nums">
                 {metrics.lexicalDiversityPercent}%
@@ -415,8 +326,7 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
               Сравнение показателей: исходный текст и обработанная версия
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Контекстная оценка изменений с учётом выбранного режима и типа работы («
-              {documentCategory}»)
+              Формальные подсчёты исходного и обработанного текста; не оценка качества
             </p>
           </div>
 
@@ -500,18 +410,28 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
           <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-100">
             <div className="space-y-1">
               <h3 className="text-base font-semibold text-slate-900">
-                Редакторский и стилометрический AI-разбор
+                Редакторский AI-разбор
               </h3>
               <p className="text-sm text-slate-600 leading-relaxed max-w-3xl">{aiResult.summary}</p>
             </div>
           </div>
 
-          {/* 4 Analytical Categories */}
+          {aiResult.analysisSampled && (
+            <p className="rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs leading-relaxed text-amber-950">
+              AI-разбор выполнен по выборке из начала, середины и конца документа (
+              {aiResult.analysisInputChars.toLocaleString("ru-RU")} символов передано модели), а не
+              по каждому фрагменту. Локальные числовые показатели рассчитаны по полному тексту.
+            </p>
+          )}
+
+          {/* Text observations grounded in the supplied text */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="rounded-lg border border-slate-200 bg-slate-50/40 p-4 space-y-2.5">
               <h4 className="text-xs font-semibold text-slate-900">Стилистические особенности</h4>
               {aiResult.styleFeatures.length === 0 ? (
-                <p className="text-xs text-slate-500">Особых отклонений не отмечено.</p>
+                <p className="text-xs text-slate-500">
+                  В этом разборе особенности стиля не перечислены.
+                </p>
               ) : (
                 <ul className="space-y-1.5 text-xs text-slate-700 list-disc pl-4">
                   {aiResult.styleFeatures.map((item, idx) => (
@@ -526,8 +446,8 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
             <div className="rounded-lg border border-slate-200 bg-slate-50/40 p-4 space-y-2.5">
               <h4 className="text-xs font-semibold text-slate-900">Повторяющиеся конструкции</h4>
               {aiResult.repetitivePatterns.length === 0 ? (
-                <p className="text-xs text-teal-800">
-                  Навязчивых повторяющихся конструкций не выявлено.
+                <p className="text-xs text-slate-500">
+                  В этом разборе конкретные повторы не отмечены.
                 </p>
               ) : (
                 <ul className="space-y-1.5 text-xs text-slate-700 list-disc pl-4">
@@ -546,7 +466,7 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
               </h4>
               {aiResult.academicNotes.length === 0 ? (
                 <p className="text-xs text-slate-500">
-                  Существенных замечаний по академическому стилю нет.
+                  В этом разборе замечания по академическому стилю не перечислены.
                 </p>
               ) : (
                 <ul className="space-y-1.5 text-xs text-slate-700 list-disc pl-4">
@@ -561,18 +481,16 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
 
             <div className="rounded-lg border border-slate-200 bg-slate-50/40 p-4 space-y-2.5">
               <div className="flex items-center gap-1.5">
-                <ShieldCheck className="h-4 w-4 text-teal-700" />
-                <h4 className="text-xs font-semibold text-slate-900">
-                  Признаки естественного авторского письма
-                </h4>
+                <CheckCircle2 className="h-4 w-4 text-teal-700" />
+                <h4 className="text-xs font-semibold text-slate-900">Сильные стороны текста</h4>
               </div>
-              {aiResult.humanIndicators.length === 0 ? (
+              {aiResult.textStrengths.length === 0 ? (
                 <p className="text-xs text-slate-500">
-                  Индивидуальные авторские особенности выражены слабо.
+                В этом разборе конкретные сильные стороны не отмечены.
                 </p>
               ) : (
                 <ul className="space-y-1.5 text-xs text-slate-700 list-disc pl-4">
-                  {aiResult.humanIndicators.map((item, idx) => (
+                {aiResult.textStrengths.map((item, idx) => (
                     <li key={idx} className="leading-relaxed">
                       {item}
                     </li>
@@ -587,21 +505,21 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
             <div className="space-y-3">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
                 <AlertTriangle className="h-4 w-4 text-amber-600" />
-                <span>Признаки избыточной шаблонности</span>
+                <span>                Возможные шаблонные обороты</span>
               </div>
 
-              {aiResult.aiIndicators.length === 0 ? (
+              {aiResult.templateObservations.length === 0 ? (
                 <p className="text-xs text-slate-500">
-                  Выраженных признаков шаблонности не обнаружено.
+                  В этом разборе не приведено точных примеров шаблонных оборотов.
                 </p>
               ) : (
                 <div className="space-y-2.5">
-                  {aiResult.aiIndicators.map((item, idx) => (
+                  {aiResult.templateObservations.map((item, idx) => (
                     <div
                       key={idx}
                       className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-1"
                     >
-                      <div className="text-xs font-semibold text-slate-900">{item.indicator}</div>
+                      <div className="text-xs font-semibold text-slate-900">{item.label}</div>
                       {item.quote && (
                         <div className="text-xs font-mono text-slate-700 bg-white border border-slate-200 rounded px-2 py-1">
                           «{item.quote}»
@@ -618,13 +536,15 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
             <div className="space-y-2.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
                 <CheckCircle2 className="h-4 w-4 text-blue-800" />
-                <span>Конкретные рекомендации по улучшению</span>
+                <span>Рекомендации по редактуре</span>
               </div>
-              {aiResult.seoRecommendations.length === 0 ? (
-                <p className="text-xs text-slate-500">Дополнительных рекомендаций нет.</p>
+              {aiResult.editorialRecommendations.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  В этом разборе дополнительные рекомендации не перечислены.
+                </p>
               ) : (
                 <ul className="space-y-1.5 text-xs text-slate-700 list-disc pl-4">
-                  {aiResult.seoRecommendations.map((rec, idx) => (
+                  {aiResult.editorialRecommendations.map((rec, idx) => (
                     <li key={idx} className="leading-relaxed">
                       {rec}
                     </li>
@@ -635,9 +555,9 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
           </div>
 
           <p className="pt-3 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed">
-            Ориентир шаблонности (ИИ) отражает только формальную равномерность синтаксиса и наличие
-            типовых речевых связок. Он не может служить надёжным процентом «искусственности» или
-            доказательством авторства.
+            Анализ отражает только редакторские наблюдения по переданному тексту. Он не определяет
+            авторство и не выполняет поиск совпадений, проверку источников или сверку с
+            требованиями конкретного вуза.
           </p>
         </section>
       )}
@@ -673,22 +593,38 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
         </div>
 
         <div className="px-5 py-2.5 border-b border-slate-100 flex flex-wrap items-center gap-4 text-[11px] text-slate-600">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-xs bg-rose-200 border border-rose-300" />
-            <span>Шаблонная фраза (AI-анализ)</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-xs bg-amber-200 border border-amber-300" />
-            <span>Вводное клише</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-xs bg-cyan-100 border border-cyan-300" />
-            <span>Частый повтор основы</span>
-          </span>
+          {(Object.keys(ISSUE_CATEGORY_LABELS) as EditorialIssueCategory[]).map((category) => (
+            <span key={category} className="inline-flex items-center gap-1.5">
+              <span
+                className={`h-2.5 w-2.5 rounded-xs border ${ISSUE_CATEGORY_CLASSES[category]}`}
+              />
+              <span>{ISSUE_CATEGORY_LABELS[category]}</span>
+            </span>
+          ))}
           <span className="ml-auto text-slate-500 tabular-nums">
-            Выделено фрагментов: {highlightSpans.length}
+            Выделено фрагментов: {aiResult ? aiResult.issues.length : "—"}
           </span>
         </div>
+
+        {aiResult && aiResult.issues.length === 0 && (
+          <p className="px-5 py-3 border-b border-slate-100 bg-amber-50/60 text-xs leading-relaxed text-amber-950">
+            {aiResult.issueCandidateCount
+              ? `AI вернул ${aiResult.issueCandidateCount} замечаний, но ни одно не удалось надёжно привязать к исходному тексту.`
+              : "AI-анализ не вернул конкретных замечаний с проверяемыми цитатами."}{" "}
+            Нулевая подсветка не означает, что в тексте гарантированно нет ошибок.
+          </p>
+        )}
+        {aiResult && aiResult.issueUnmappedCount! > 0 && aiResult.issues.length > 0 && (
+          <p className="px-5 py-2 border-b border-slate-100 text-xs text-amber-900">
+            Ещё {aiResult.issueUnmappedCount} замечаний не выделено: их цитаты не удалось точно
+            сопоставить с исходным текстом.
+          </p>
+        )}
+        {!aiResult && !isAnalyzing && !error && (
+          <p className="px-5 py-3 border-b border-slate-100 text-xs text-slate-600">
+            Запустите AI-анализ. Без результата число выделений не является оценкой качества текста.
+          </p>
+        )}
 
         {deferredText.length > HIGHLIGHT_WINDOW_CHARS && (
           <div className="px-5 py-2 border-b border-slate-100 bg-slate-50/50 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
@@ -729,6 +665,39 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
           </div>
         )}
 
+        {aiResult && aiResult.issues.length > 0 && (
+          <div className="px-5 py-3 border-b border-slate-100 space-y-2">
+            {aiResult.issues.map((issue) => (
+              <article
+                key={issue.id}
+                className="rounded-lg border border-slate-200 bg-white p-3 space-y-1.5"
+              >
+                <div className="text-xs font-semibold text-slate-900">
+                  {ISSUE_CATEGORY_LABELS[issue.category]} ·{" "}
+                  {issue.severity
+                    ? ISSUE_SEVERITY_LABELS[issue.severity]
+                    : "Серьёзность не указана"} · «{issue.quote}»
+                </div>
+                <p className="text-xs leading-relaxed text-slate-600">{issue.explanation}</p>
+                {issue.suggestion && (
+                  <p className="text-xs text-slate-700">
+                    Предложение: «{issue.suggestion}»
+                  </p>
+                )}
+                {onSelectIssue && (
+                  <button
+                    type="button"
+                    onClick={() => navigateToIssue(issue)}
+                    className="text-[11px] font-semibold text-blue-900 hover:text-blue-700"
+                  >
+                    Перейти к проблеме в редакторе →
+                  </button>
+                )}
+              </article>
+            ))}
+          </div>
+        )}
+
         <div className="p-5 text-[15px] leading-[1.7] text-slate-900 whitespace-pre-wrap max-h-[360px] overflow-y-auto editor-scroll">
           {highlightSpans.length === 0 ? (
             highlightSlice
@@ -744,14 +713,12 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
                     </React.Fragment>
                   );
                 }
-                const cls =
-                  span.kind === "quote"
-                    ? "bg-rose-100 text-rose-950 border-b border-rose-400 rounded-xs px-0.5"
-                    : span.kind === "cliche"
-                      ? "bg-amber-100 text-amber-950 border-b border-amber-400 rounded-xs px-0.5"
-                      : "bg-cyan-50 text-cyan-950 border-b border-cyan-400 rounded-xs px-0.5";
                 nodes.push(
-                  <mark key={`m_${idx}`} title={span.reason} className={cls}>
+                  <mark
+                    key={`m_${idx}`}
+                    title={`${ISSUE_CATEGORY_LABELS[span.issue.category]}: ${span.issue.explanation}`}
+                    className={`rounded-xs border-b px-0.5 ${ISSUE_CATEGORY_CLASSES[span.issue.category]}`}
+                  >
                     {highlightSlice.slice(span.start, span.end)}
                   </mark>
                 );
@@ -768,16 +735,16 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
         </div>
       </section>
 
-      {/* Deterministic SEO, Keywords & Water Breakdown */}
+      {/* Local lexical counts and fixed-list matches */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Top Keywords Table */}
         <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70">
             <h3 className="text-sm font-semibold text-slate-900">
-              Ключевые слова и заспамленность (Топ-10)
+              Частотность словесных основ (топ-10)
             </h3>
             <p className="text-xs text-slate-500">
-              Частота повторяемости значимых слов и основ в тексте
+              Локальный подсчёт после упрощённого русского стемминга; это не SEO-анализ.
             </p>
           </div>
 
@@ -790,10 +757,10 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 text-slate-500">
-                    <th className="py-2.5 px-5 font-semibold">Слово (основа)</th>
+                    <th className="py-2.5 px-5 font-semibold">Представительная словоформа</th>
                     <th className="py-2.5 px-4 font-semibold text-right">Повторов</th>
                     <th className="py-2.5 px-4 font-semibold text-right">Доля</th>
-                    <th className="py-2.5 px-5 font-semibold text-right">Оценка</th>
+                    <th className="py-2.5 px-5 font-semibold text-right">Порог</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -808,9 +775,9 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
                       </td>
                       <td className="py-2.5 px-5 text-right whitespace-nowrap">
                         {kw.isOverused ? (
-                          <span className="font-semibold text-amber-700">Частый повтор</span>
+                          <span className="font-semibold text-amber-700">Порог сработал</span>
                         ) : (
-                          <span className="text-slate-500">Норма</span>
+                          <span className="text-slate-500">Порог не сработал</span>
                         )}
                       </td>
                     </tr>
@@ -824,9 +791,9 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
         {/* Water & Cliches Diagnostics */}
         <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
           <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70">
-            <h3 className="text-sm font-semibold text-slate-900">Стоп-слова и «вода»</h3>
+            <h3 className="text-sm font-semibold text-slate-900">Стоп-слова и локальные фразы</h3>
             <p className="text-xs text-slate-500">
-              Служебные слова и вводные штампы, снижающие плотность мысли
+              Подсчёт слов по локальному списку; совпадения не доказывают, что фраза неуместна
             </p>
           </div>
 
@@ -854,11 +821,11 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
 
             <div>
               <div className="text-xs font-semibold text-slate-700 mb-2">
-                Обнаруженные клише и канцеляризмы
+                Совпадения с локальным списком клише
               </div>
               {metrics.clichesFound.length === 0 ? (
                 <p className="text-xs text-teal-800">
-                  Типовых вводных штампов не обнаружено.
+                  Совпадений с локальным списком нет.
                 </p>
               ) : (
                 <ul className="space-y-1 text-xs text-amber-900 list-disc pl-4">

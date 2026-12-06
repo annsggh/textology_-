@@ -3,6 +3,7 @@ import { Check, Save } from "lucide-react";
 import {
   DOCUMENT_CATEGORIES,
   type DocumentCategory,
+  type EditorialIssue,
   type JobPublicSnapshot,
   type ProcessingResultState,
   type ProcessingSettingsState,
@@ -79,6 +80,9 @@ export const EditorPage: React.FC<EditorPageProps> = ({
   const [mobileTab, setMobileTab] = useState<MobileTab>("source");
   const [displayMode, setDisplayMode] = useState<ResultDisplayMode>("result");
   const [analysisTarget, setAnalysisTarget] = useState<"source" | "edited">("edited");
+  const [focusIssue, setFocusIssue] = useState<{ target: "source" | "edited"; id: string } | null>(
+    null
+  );
 
   const handleRunProcess = () => {
     setDisplayMode("result");
@@ -138,7 +142,7 @@ export const EditorPage: React.FC<EditorPageProps> = ({
           </button>
         </div>
 
-        {/* Result vs Comparison vs AI/SEO Analysis Toggle */}
+        {/* Result vs Comparison vs Editorial Analysis Toggle */}
         <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 shrink-0">
           <button
             type="button"
@@ -179,7 +183,7 @@ export const EditorPage: React.FC<EditorPageProps> = ({
                 : "text-slate-600 hover:text-slate-900"
             }`}
           >
-            Анализ ИИ и SEO
+            Анализ текста
           </button>
         </div>
       </div>
@@ -262,14 +266,19 @@ export const EditorPage: React.FC<EditorPageProps> = ({
             text={activeAnalysisText}
             title={
               activeAnalysisTarget === "edited" && result?.editedText
-                ? "Анализ обработанного результата (качество, стиль и SEO)"
-                : "Анализ исходного текста (качество, стиль и SEO)"
+                ? "Анализ обработанного результата"
+                : "Анализ исходного текста"
             }
             analysisEntry={activeAnalysisEntry}
             onRunAnalysis={onRunAnalysis}
             comparisonSourceText={activeAnalysisTarget === "edited" ? sourceText : undefined}
             toolUsed={result?.toolUsed}
             documentCategory={documentCategory}
+            onSelectIssue={(issue: EditorialIssue) => {
+              setFocusIssue({ target: activeAnalysisTarget, id: issue.id });
+              setDisplayMode("result");
+              setMobileTab(activeAnalysisTarget === "source" ? "source" : "result");
+            }}
           />
         </div>
       ) : (
@@ -281,6 +290,12 @@ export const EditorPage: React.FC<EditorPageProps> = ({
               onChange={onSourceTextChange}
               protectedText={protectedText}
               onProtectedTextChange={onProtectedTextChange}
+              issues={
+                sourceAnalysisEntry?.status === "success"
+                  ? sourceAnalysisEntry.result?.issues || []
+                  : []
+              }
+              focusIssueId={focusIssue?.target === "source" ? focusIssue.id : null}
               disabled={isProcessing}
             />
           </div>
@@ -308,6 +323,7 @@ export const EditorPage: React.FC<EditorPageProps> = ({
               canUndo={canUndo}
               activeJob={activeJob}
               editedAnalysisEntry={editedAnalysisEntry}
+              focusIssueId={focusIssue?.target === "edited" ? focusIssue.id : null}
               onReplaceSource={onReplaceSource}
               onRetry={handleRunProcess}
               onUndo={onUndo}

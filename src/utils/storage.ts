@@ -36,6 +36,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     preserveStructure: true,
     preserveTerminology: true,
     preserveCitations: true,
+    preserveAuthorStyle: true,
     humanizeRhythm: true,
     customInstructions: "",
   },

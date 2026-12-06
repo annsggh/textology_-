@@ -41,6 +41,7 @@ import {
   type AiDetectionResult,
   type VersionedAnalysisEntry,
 } from "./utils/textMetrics";
+import { normalizeEditorialIssuesForText } from "./utils/editorialIssues";
 
 interface UndoSnapshot {
   sourceText: string;
@@ -99,6 +100,8 @@ export default function App() {
 
   const analysisControllersRef = useRef<Map<string, AbortController>>(new Map());
   const analysisSeqRef = useRef<Map<string, number>>(new Map());
+  const analysisRefreshTimerRef = useRef<number | null>(null);
+  const analysisRefreshTextRef = useRef("");
   const inFlightRef = useRef(false);
   const hydratedRef = useRef(false);
 
@@ -136,6 +139,9 @@ export default function App() {
     const controllers = analysisControllersRef.current;
     return () => {
       stopJobWatchers();
+      if (analysisRefreshTimerRef.current !== null) {
+        window.clearTimeout(analysisRefreshTimerRef.current);
+      }
       for (const controller of controllers.values()) {
         controller.abort();
       }
@@ -148,6 +154,10 @@ export default function App() {
       controller.abort();
     }
     analysisControllersRef.current.clear();
+    if (analysisRefreshTimerRef.current !== null) {
+      window.clearTimeout(analysisRefreshTimerRef.current);
+      analysisRefreshTimerRef.current = null;
+    }
   }, []);
 
   const runAnalysisForText = useCallback(
@@ -233,20 +243,27 @@ export default function App() {
         }
 
         const payload = (await response.json().catch(() => null)) as {
-          ai_probability?: number;
-          verdict_label?: string;
           summary?: string;
           style_features?: string[];
           repetitive_patterns?: string[];
           academic_notes?: string[];
-          ai_indicators?: Array<{ indicator: string; quote: string; explanation: string }>;
-          human_indicators?: string[];
-          seo_recommendations?: string[];
+          template_observations?: Array<{
+            label: string;
+            quote: string;
+            explanation: string;
+          }>;
+          text_strengths?: string[];
+          editorial_recommendations?: string[];
+          issues?: unknown;
+          issue_candidate_count?: number;
+          issue_unmapped_count?: number;
+          analysis_sampled?: boolean;
+          analysis_input_chars?: number;
           analyzed_at?: string;
           error?: string;
         } | null;
 
-        if (!response.ok || typeof payload?.ai_probability !== "number") {
+        if (!response.ok || !payload || typeof payload !== "object") {
           const errorMessage =
             payload?.error ||
             `Не удалось выполнить AI-анализ текста (${response.status}). Результат редактирования сохранён — вы можете повторить анализ.`;
@@ -266,21 +283,51 @@ export default function App() {
           return;
         }
 
+        const issueCandidateCount =
+          typeof payload.issue_candidate_count === "number" &&
+          Number.isInteger(payload.issue_candidate_count) &&
+          payload.issue_candidate_count >= 0
+            ? payload.issue_candidate_count
+            : Array.isArray(payload.issues)
+              ? payload.issues.length
+              : 0;
+        const normalizedIssues = normalizeEditorialIssuesForText(targetText, payload.issues);
+        const reportedUnmappedCount =
+          typeof payload.issue_unmapped_count === "number" &&
+          Number.isInteger(payload.issue_unmapped_count) &&
+          payload.issue_unmapped_count >= 0
+            ? payload.issue_unmapped_count
+            : 0;
+        const issueUnmappedCount = Math.max(
+          reportedUnmappedCount,
+          issueCandidateCount - normalizedIssues.length
+        );
+
         const aiResult: AiDetectionResult = {
           versionHash: textHash,
-          aiProbability: payload.ai_probability,
-          verdictLabel: payload.verdict_label || "Оценка сформирована",
           summary: payload.summary || "",
           styleFeatures: Array.isArray(payload.style_features) ? payload.style_features : [],
           repetitivePatterns: Array.isArray(payload.repetitive_patterns)
             ? payload.repetitive_patterns
             : [],
           academicNotes: Array.isArray(payload.academic_notes) ? payload.academic_notes : [],
-          aiIndicators: Array.isArray(payload.ai_indicators) ? payload.ai_indicators : [],
-          humanIndicators: Array.isArray(payload.human_indicators) ? payload.human_indicators : [],
-          seoRecommendations: Array.isArray(payload.seo_recommendations)
-            ? payload.seo_recommendations
+          templateObservations: Array.isArray(payload.template_observations)
+            ? payload.template_observations
             : [],
+          textStrengths: Array.isArray(payload.text_strengths) ? payload.text_strengths : [],
+          editorialRecommendations: Array.isArray(payload.editorial_recommendations)
+            ? payload.editorial_recommendations
+            : [],
+          issues: normalizedIssues,
+          issueCandidateCount,
+          issueUnmappedCount,
+          analysisSampled: payload.analysis_sampled === true,
+          analysisInputChars:
+            typeof payload.analysis_input_chars === "number" &&
+            Number.isInteger(payload.analysis_input_chars) &&
+            payload.analysis_input_chars >= 0
+              ? payload.analysis_input_chars
+              : targetText.length,
           analyzedAt: payload.analyzed_at || new Date().toISOString(),
         };
 
@@ -326,6 +373,22 @@ export default function App() {
       }
     },
     []
+  );
+
+  const scheduleAnalysisRefresh = useCallback(
+    (text: string) => {
+      if (analysisRefreshTimerRef.current !== null) {
+        window.clearTimeout(analysisRefreshTimerRef.current);
+        analysisRefreshTimerRef.current = null;
+      }
+      if (!text.trim() || text.length > 40000) return;
+      analysisRefreshTextRef.current = text;
+      analysisRefreshTimerRef.current = window.setTimeout(() => {
+        analysisRefreshTimerRef.current = null;
+        void runAnalysisForText(analysisRefreshTextRef.current, { force: true });
+      }, 1200);
+    },
+    [runAnalysisForText]
   );
 
   const finalizeJobSnapshot = useCallback(
@@ -375,6 +438,8 @@ export default function App() {
         const nextResult: ProcessingResultState = {
           editedText,
           textHash: hashTextVersion(editedText),
+          provider: fullSnapshot.provider,
+          model: fullSnapshot.model,
           changesSummary:
             fullSnapshot.changesSummary ||
             `Обработано фрагментов: ${fullSnapshot.completedChunks} из ${fullSnapshot.totalChunks}.`,
@@ -605,7 +670,7 @@ export default function App() {
       setDocumentCategory(doc.category);
       setSourceText(doc.sourceText);
       setProtectedText(doc.protectedFragments.join(", "));
-      setEditorSettings({ ...doc.settings });
+      setEditorSettings({ ...DEFAULT_APP_SETTINGS.defaults, ...doc.settings });
       setUndoStack([]);
       setApiError(null);
 
@@ -687,13 +752,19 @@ export default function App() {
 
   const handleSourceTextChange = useCallback(
     (nextText: string) => {
+      const hadCurrentAnalysis =
+        Boolean(sourceText) &&
+        analysisByHashRef.current[hashTextVersion(sourceText)]?.status === "success";
+      if (hadCurrentAnalysis || analysisRefreshTimerRef.current !== null) {
+        scheduleAnalysisRefresh(nextText);
+      }
       setSourceText(nextText);
       if (!inFlightRef.current && activeJob) {
         setActiveJob(null);
         void saveActiveJobRecovery(null);
       }
     },
-    [activeJob]
+    [activeJob, scheduleAnalysisRefresh, sourceText]
   );
 
   const handleProcessText = useCallback(async () => {
@@ -724,6 +795,7 @@ export default function App() {
               preserveStructure: editorSettings.preserveStructure,
               preserveTerminology: editorSettings.preserveTerminology,
               preserveCitations: editorSettings.preserveCitations,
+              preserveAuthorStyle: editorSettings.preserveAuthorStyle,
               humanizeRhythm: editorSettings.humanizeRhythm,
             },
             customInstructions: editorSettings.customInstructions,
@@ -794,6 +866,7 @@ export default function App() {
             preserveStructure: editorSettings.preserveStructure,
             preserveTerminology: editorSettings.preserveTerminology,
             preserveCitations: editorSettings.preserveCitations,
+            preserveAuthorStyle: editorSettings.preserveAuthorStyle,
             humanizeRhythm: editorSettings.humanizeRhythm,
           },
           customInstructions: editorSettings.customInstructions,
@@ -805,6 +878,8 @@ export default function App() {
         edited_text?: string;
         changes_summary?: string;
         warnings?: string[];
+        provider?: ProcessingResultState["provider"];
+        model?: string;
         error?: string;
       } | null;
 
@@ -827,6 +902,8 @@ export default function App() {
       const newResult: ProcessingResultState = {
         editedText,
         textHash: hashTextVersion(editedText),
+        provider: payload.provider,
+        model: payload.model,
         changesSummary:
           payload.changes_summary ||
           "Текст обработан с учётом выбранного академического режима.",
@@ -964,6 +1041,12 @@ export default function App() {
 
   const handleUpdateEditedText = useCallback(
     (nextText: string) => {
+      const hadCurrentAnalysis = result
+        ? analysisByHashRef.current[result.textHash]?.status === "success"
+        : false;
+      if (hadCurrentAnalysis || analysisRefreshTimerRef.current !== null) {
+        scheduleAnalysisRefresh(nextText);
+      }
       const protectedList = parseProtectedFragments(protectedText);
       setResult((prev) => {
         if (!prev) return prev;
@@ -975,7 +1058,7 @@ export default function App() {
         };
       });
     },
-    [protectedText, sourceText]
+    [protectedText, result, scheduleAnalysisRefresh, sourceText]
   );
 
   const handleReplaceSource = useCallback(() => {

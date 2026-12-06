@@ -11,6 +11,29 @@ export type ToolId =
 export type ToneOption = "academic" | "natural" | "neutral";
 export type ChangeLevel = "minimal" | "moderate" | "noticeable";
 
+export type EditorialIssueCategory =
+  | "spelling"
+  | "punctuation"
+  | "grammar"
+  | "style"
+  | "repetition"
+  | "boilerplate"
+  | "logic"
+  | "clarity";
+
+export type EditorialIssueSeverity = "low" | "medium" | "high";
+
+export interface EditorialIssue {
+  id: string;
+  category: EditorialIssueCategory;
+  severity?: EditorialIssueSeverity;
+  quote: string;
+  explanation: string;
+  suggestion: string;
+  start: number;
+  end: number;
+}
+
 export type DocumentCategory =
   | "Курсовая работа"
   | "ВКР / Диплом"
@@ -26,6 +49,7 @@ export interface ProcessingSettingsState {
   preserveStructure: boolean;
   preserveTerminology: boolean;
   preserveCitations: boolean;
+  preserveAuthorStyle: boolean;
   humanizeRhythm: boolean;
   customInstructions: string;
 }
@@ -45,6 +69,8 @@ export interface PreservationReport {
 export interface ProcessingResultState {
   editedText: string;
   textHash: string;
+  provider?: "siliconflow" | "openai-compatible" | "gemini";
+  model?: string;
   changesSummary: string;
   modelWarnings: string[];
   preservationReport: PreservationReport;

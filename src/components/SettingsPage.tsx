@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Check, Download, Trash2 } from "lucide-react";
 import {
   CHANGE_LEVEL_LABELS,
@@ -19,6 +19,29 @@ interface SettingsPageProps {
   onResetAllData: () => void;
 }
 
+interface AiConfig {
+  loading: boolean;
+  provider?: string;
+  model?: string;
+  configured?: boolean;
+  strictFreeOnly?: boolean;
+  strictNoFallback?: boolean;
+  localKeyEntryAvailable?: boolean;
+  localKeyConfigured?: boolean;
+  error?: string;
+}
+
+async function loadAiConfig(signal?: AbortSignal): Promise<AiConfig> {
+  const response = await fetch("/api/health", { signal, cache: "no-store" });
+  const payload = (await response.json().catch(() => null)) as
+    | Omit<AiConfig, "loading">
+    | null;
+  if (!response.ok || !payload?.provider || !payload.model) {
+    throw new Error(payload?.error || `Сервер настроек недоступен (${response.status}).`);
+  }
+  return { loading: false, ...payload };
+}
+
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   settings,
   documents,
@@ -27,8 +50,83 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 }) => {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [alwaysProtectRaw, setAlwaysProtectRaw] = useState(settings.alwaysProtect.join(", "));
+  const [aiConfig, setAiConfig] = useState<AiConfig>({ loading: true });
+  const [localApiKeyInput, setLocalApiKeyInput] = useState("");
+  const [localKeyBusy, setLocalKeyBusy] = useState(false);
+  const [localKeyNotice, setLocalKeyNotice] = useState("");
   const [savedNotice, setSavedNotice] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
+
+  useEffect(() => {
+    setDraft(settings);
+    setAlwaysProtectRaw(settings.alwaysProtect.join(", "));
+  }, [settings]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadAiConfig(controller.signal)
+      .then(setAiConfig)
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setAiConfig({
+          loading: false,
+          error: err instanceof Error ? err.message : "Не удалось получить конфигурацию AI-сервера.",
+        });
+      });
+    return () => controller.abort();
+  }, []);
+
+  const handleLocalApiKeySubmit = async () => {
+    const apiKey = localApiKeyInput;
+    setLocalApiKeyInput("");
+    setLocalKeyNotice("");
+    if (!apiKey.trim()) {
+      setLocalKeyNotice("Введите API-ключ.");
+      return;
+    }
+
+    setLocalKeyBusy(true);
+    try {
+      const response = await fetch("/api/local-settings/api-key", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apiKey }),
+      });
+      if (!response.ok) {
+        throw new Error("Не удалось сохранить локальный ключ. Проверьте, что приложение открыто на этом компьютере.");
+      }
+      setAiConfig(await loadAiConfig());
+      setLocalKeyNotice("Ключ хранится только в памяти сервера и будет удалён после перезапуска.");
+    } catch (err) {
+      setLocalKeyNotice(err instanceof Error ? err.message : "Не удалось сохранить локальный ключ.");
+    } finally {
+      setLocalKeyBusy(false);
+    }
+  };
+
+  const handleLocalApiKeyClear = async () => {
+    setLocalKeyNotice("");
+    setLocalKeyBusy(true);
+    try {
+      const response = await fetch("/api/local-settings/api-key", {
+        method: "DELETE",
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        throw new Error("Не удалось очистить локальный ключ.");
+      }
+      setAiConfig(await loadAiConfig());
+      setLocalApiKeyInput("");
+      setLocalKeyNotice("Локальный ключ удалён из памяти сервера.");
+    } catch (err) {
+      setLocalKeyNotice(err instanceof Error ? err.message : "Не удалось очистить локальный ключ.");
+    } finally {
+      setLocalKeyBusy(false);
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,6 +168,91 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-6">
+        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Активный AI-провайдер</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Конфигурация читается с сервера. На этом компьютере в режиме разработки можно временно
+              задать ключ SiliconFlow в памяти сервера; в production используются только серверные Secrets.
+            </p>
+          </div>
+          {aiConfig.loading ? (
+            <p className="text-sm text-slate-500">Загружаем конфигурацию сервера…</p>
+          ) : aiConfig.error ? (
+            <p role="status" className="text-sm text-rose-800">{aiConfig.error}</p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-slate-700">
+              <span>
+                Провайдер: <strong>{aiConfig.provider}</strong>
+              </span>
+              <span>
+                Модель: <strong>{aiConfig.model}</strong>
+              </span>
+              <span className={aiConfig.configured ? "text-teal-800" : "text-rose-800"}>
+                {aiConfig.configured ? "Серверный ключ настроен" : "Серверный ключ не настроен"}
+              </span>
+              {aiConfig.strictFreeOnly && (
+                <span className="text-teal-800">Только бесплатный тариф</span>
+              )}
+              {aiConfig.strictNoFallback && (
+                <span className="text-teal-800">Автоподмена модели отключена</span>
+              )}
+            </div>
+          )}
+          {aiConfig.localKeyEntryAvailable && (
+            <div className="mt-4 space-y-3 border-t border-slate-100 pt-4">
+              <p className="text-sm text-slate-700">
+                Локальный ключ SiliconFlow:{" "}
+                <strong className={aiConfig.localKeyConfigured ? "text-teal-800" : "text-slate-500"}>
+                  {aiConfig.localKeyConfigured ? "настроен в памяти" : "не настроен"}
+                </strong>
+              </p>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <label htmlFor="local-siliconflow-key" className="sr-only">
+                  API-ключ SiliconFlow для локальной разработки
+                </label>
+                <input
+                  id="local-siliconflow-key"
+                  type="password"
+                  autoComplete="new-password"
+                  value={localApiKeyInput}
+                  onChange={(event) => setLocalApiKeyInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void handleLocalApiKeySubmit();
+                    }
+                  }}
+                  placeholder="Ввести ключ для этой сессии сервера"
+                  className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleLocalApiKeySubmit()}
+                  disabled={localKeyBusy || !localApiKeyInput}
+                  className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {localKeyBusy ? "Сохраняем…" : "Сохранить в памяти"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleLocalApiKeyClear()}
+                  disabled={localKeyBusy || !aiConfig.localKeyConfigured}
+                  className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Очистить
+                </button>
+              </div>
+              <p className="text-xs text-slate-500">
+                Значение не сохраняется в браузере или на диске и не возвращается сервером. После перезапуска сервера ключ нужно ввести снова.
+              </p>
+              {localKeyNotice && (
+                <p role="status" className="text-xs text-slate-600">{localKeyNotice}</p>
+              )}
+            </div>
+          )}
+        </section>
+
         {/* Profile */}
         <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <h2 className="text-base font-semibold text-slate-900">Профиль автора</h2>
@@ -240,8 +423,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </label>
 
             <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <span className="text-sm text-slate-700">Сохранение авторского стиля</span>
+              <input
+                type="checkbox"
+                checked={draft.defaults.preserveAuthorStyle}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    defaults: { ...draft.defaults, preserveAuthorStyle: e.target.checked },
+                  })
+                }
+                className="h-4 w-4 rounded border-slate-300 text-blue-900 focus:ring-blue-700"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
               <span className="text-sm text-slate-700">
-                Живой авторский ритм (снижение шаблонности ИИ)
+                Естественный ритм и ясность формулировок
               </span>
               <input
                 type="checkbox"

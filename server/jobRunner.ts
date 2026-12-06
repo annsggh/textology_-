@@ -95,14 +95,16 @@ function stripAccidentalOverlap(previousTail: string, editedText: string): strin
   return editedText;
 }
 
-export function createDocumentJob(params: {
-  title: string;
-  text: string;
-  settings: JobProcessingSettings;
-  customInstructions: string;
-  protectedFragments: string[];
-}): DocumentJobRecord {
-  const config = getProviderRuntimeConfig();
+export function createDocumentJob(
+  params: {
+    title: string;
+    text: string;
+    settings: JobProcessingSettings;
+    customInstructions: string;
+    protectedFragments: string[];
+  },
+  config = getProviderRuntimeConfig()
+): DocumentJobRecord {
   const plan = planDocumentChunks(params.text);
   const now = new Date().toISOString();
   const id = `job_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
@@ -203,7 +205,8 @@ export function requestCancelJob(jobId: string): DocumentJobRecord | null {
 
 export function startOrResumeJobExecution(
   jobId: string,
-  executor: ExecuteSingleChunkFn
+  executor: ExecuteSingleChunkFn,
+  activeConfig?: ProviderRuntimeConfig
 ): DocumentJobRecord | null {
   const job = loadJobRecord(jobId);
   if (!job) return null;
@@ -213,7 +216,7 @@ export function startOrResumeJobExecution(
     return job;
   }
 
-  const config = getProviderRuntimeConfig();
+  const config = activeConfig ?? getProviderRuntimeConfig();
   if (!config.apiKey) {
     throw new ProviderRequestError(
       config.provider === "gemini"

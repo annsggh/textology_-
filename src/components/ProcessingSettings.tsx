@@ -165,11 +165,22 @@ export const ProcessingSettings: React.FC<ProcessingSettingsProps> = ({
             />
           </label>
 
+          <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+            <span className="text-xs text-slate-700">Сохранение авторского стиля</span>
+            <input
+              type="checkbox"
+              checked={settings.preserveAuthorStyle}
+              disabled={isProcessing}
+              onChange={(e) => updateField("preserveAuthorStyle", e.target.checked)}
+              className="h-4 w-4 rounded border-slate-300 text-blue-900 focus:ring-blue-700"
+            />
+          </label>
+
           <label
             className="flex items-center justify-between gap-3 cursor-pointer select-none"
             title="Разнообразие длины предложений и отказ от шаблонных нейросетевых связок"
           >
-            <span className="text-xs text-slate-700">Живой ритм (без штампов ИИ)</span>
+            <span className="text-xs text-slate-700">Естественный ритм и ясность</span>
             <input
               type="checkbox"
               checked={settings.humanizeRhythm}

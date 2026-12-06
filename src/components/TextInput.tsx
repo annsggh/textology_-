@@ -3,12 +3,16 @@ import { ClipboardPaste, FileUp, ShieldAlert, Trash2, BookOpenCheck } from "luci
 import { importTextFromFile } from "../utils/fileImportExport";
 import { countChars, countWords, parseProtectedFragments } from "../utils/preservation";
 import { SAMPLE_ACADEMIC_TEXT } from "../utils/storage";
+import type { EditorialIssue } from "../types/textology";
+import { IssueTextEditor } from "./IssueTextEditor";
 
 interface TextInputProps {
   value: string;
   onChange: (next: string) => void;
   protectedText: string;
   onProtectedTextChange: (next: string) => void;
+  issues?: EditorialIssue[];
+  focusIssueId?: string | null;
   disabled?: boolean;
 }
 
@@ -17,6 +21,8 @@ export const TextInput: React.FC<TextInputProps> = ({
   onChange,
   protectedText,
   onProtectedTextChange,
+  issues = [],
+  focusIssueId,
   disabled = false,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -149,12 +155,14 @@ export const TextInput: React.FC<TextInputProps> = ({
 
       {/* Main Textarea */}
       <div className="flex-1 flex flex-col p-4">
-        <textarea
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          disabled={disabled}
+        <IssueTextEditor
+          text={value}
+          issues={issues}
+          onChange={onChange}
+          focusIssueId={focusIssueId}
           placeholder="Вставьте текст или загрузите файл .docx / .txt / .md любого объёма (включая целую ВКР 250 000+ символов). Большие документы автоматически делятся по главам, разделам и абзацам."
-          className="flex-1 min-h-[260px] lg:min-h-[340px] w-full resize-none rounded-lg border border-slate-200 bg-white p-3.5 text-[15px] leading-[1.65] text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 disabled:bg-slate-50 transition-colors editor-scroll"
+          disabled={disabled}
+          className="flex-1 min-h-[260px] lg:min-h-[340px] w-full editor-scroll"
         />
 
         {!value.trim() && (
