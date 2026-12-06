@@ -1,0 +1,6 @@
+{
+  "name": "Textology",
+  "description": "Интеллектуальное редактирование академических текстов для студентов: сбалансированный рерайт, научный стиль, корректура и сравнение версий.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
