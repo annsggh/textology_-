@@ -1,4 +1,7 @@
 import type { DocumentCategory, ToolId } from "../types/textology";
+import type { EditorialIssue } from "../types/textology";
+
+export type { EditorialIssue, EditorialIssueCategory } from "../types/textology";
 
 export interface KeywordFrequencyItem {
   word: string;
@@ -25,23 +28,26 @@ export interface TextMetricsAnalysis {
   clichesFound: string[];
 }
 
-export interface AiIndicatorItem {
-  indicator: string;
+export interface EditorialObservationItem {
+  label: string;
   quote: string;
   explanation: string;
 }
 
 export interface AiDetectionResult {
   versionHash: string;
-  aiProbability: number;
-  verdictLabel: string;
   summary: string;
   styleFeatures: string[];
   repetitivePatterns: string[];
   academicNotes: string[];
-  aiIndicators: AiIndicatorItem[];
-  humanIndicators: string[];
-  seoRecommendations: string[];
+  templateObservations: EditorialObservationItem[];
+  textStrengths: string[];
+  editorialRecommendations: string[];
+  issues: EditorialIssue[];
+  issueCandidateCount?: number;
+  issueUnmappedCount?: number;
+  analysisSampled: boolean;
+  analysisInputChars: number;
   analyzedAt: string;
 }
 
@@ -307,7 +313,7 @@ export function compareTextMetrics(
   source: TextMetricsAnalysis,
   edited: TextMetricsAnalysis,
   toolUsed: ToolId,
-  category: DocumentCategory
+  _category: DocumentCategory
 ): MetricsComparisonReport {
   const wordDelta = edited.wordCount - source.wordCount;
   const charDelta = edited.charCount - source.charCount;
@@ -321,87 +327,12 @@ export function compareTextMetrics(
 
   const formatSigned = (n: number, suffix = "") =>
     n > 0 ? `+${n}${suffix}` : n < 0 ? `${n}${suffix}` : `0${suffix}`;
-
-  // Volume interpretation depends strictly on the selected tool and document type
-  let volumeInterpretation = "Объём текста практически не изменился.";
-  let volumeTone: "neutral" | "positive" | "attention" = "neutral";
-  if (toolUsed === "shorten") {
-    if (wordDelta < 0) {
-      volumeInterpretation = `Сокращение выполнено: объём уменьшился на ${Math.abs(wordDelta)} сл. в рамках задачи сжатия.`;
-      volumeTone = "positive";
-    } else if (wordDelta > 0) {
-      volumeInterpretation = "Объём увеличился, хотя выбран режим сокращения — проверьте плотность текста.";
-      volumeTone = "attention";
-    }
-  } else if (toolUsed === "expand") {
-    if (wordDelta > 0) {
-      volumeInterpretation = `Расширение выполнено: добавлено ${wordDelta} сл. для раскрытия связей; проверьте отсутствие лишней воды.`;
-      volumeTone = waterDelta > 4 ? "attention" : "positive";
-    } else {
-      volumeInterpretation = "Объём не вырос — исходные тезисы не потребовали дополнительного развёртывания.";
-    }
-  } else if (toolUsed === "proofreading") {
-    if (Math.abs(wordDelta) <= Math.max(3, Math.round(source.wordCount * 0.05))) {
-      volumeInterpretation = "Объём сохранился в пределах корректурной правки.";
-      volumeTone = "positive";
-    } else {
-      volumeInterpretation = "Заметное изменение объёма для режима корректуры — сверьте формулировки.";
-      volumeTone = "attention";
-    }
-  } else {
-    volumeInterpretation =
-      wordDelta === 0
-        ? "Количество слов осталось прежним."
-        : `Изменение объёма (${formatSigned(wordDelta, " сл.")}) связано с перестройкой формулировок для «${category}».`;
-  }
-
-  // Water interpretation
-  let waterInterpretation = "Доля служебных слов осталась на прежнем уровне.";
-  let waterTone: "neutral" | "positive" | "attention" = "neutral";
-  if (waterDelta <= -1.5) {
-    waterInterpretation = "Доля стоп-слов снизилась — фразы стали лаконичнее (проверьте сохранность логических связок).";
-    waterTone = "positive";
-  } else if (waterDelta >= 2.5) {
-    waterInterpretation =
-      toolUsed === "academic_style" || toolUsed === "expand"
-        ? "Небольшой рост служебных слов возможен из-за развёрнутых синтаксических связок, но стоит проверить текст на лишнюю воду."
-        : "Выросла доля служебных слов — проверьте, не появились ли избыточные вводные обороты.";
-    waterTone = "attention";
-  }
-
-  // Spam / repetitions interpretation
-  let spamInterpretation = "Уровень лексических повторов стабилен.";
-  let spamTone: "neutral" | "positive" | "attention" = "neutral";
-  if (spamDelta <= -2) {
-    spamInterpretation = "Повторяемость одних и тех же основ уменьшилась (убедитесь, что ключевые термины не заменены некорректными синонимами).";
-    spamTone = "positive";
-  } else if (spamDelta >= 3) {
-    spamInterpretation =
-      toolUsed === "academic_style"
-        ? "Частота повторов немного выросла — для научных текстов это допустимо при удержании точных терминов."
-        : "Заспамленность выросла — имеет смысл заменить часть повторяющихся общеупотребительных слов.";
-    spamTone = toolUsed === "deduplicate" ? "attention" : "neutral";
-  }
-
-  // Lexical diversity interpretation
-  let diversityInterpretation = "Словарное разнообразие осталось на том же уровне.";
-  let diversityTone: "neutral" | "positive" | "attention" = "neutral";
-  if (diversityDelta >= 2) {
-    diversityInterpretation = "Словарь стал разнообразнее за счёт замены повторяющихся общеупотребительных слов.";
-    diversityTone = "positive";
-  } else if (diversityDelta <= -3) {
-    diversityInterpretation = "Доля уникальных основ снизилась — проверьте, не появились ли однотипные формулировки.";
-    diversityTone = "attention";
-  }
-
-  // Sentence rhythm & cliches
-  let rhythmInterpretation = "Средняя длина предложений и ритм сохранились.";
-  if (Math.abs(avgLenDelta) >= 2) {
-    rhythmInterpretation =
-      avgLenDelta > 0
-        ? "Предложения стали длиннее (сложноподчинённые конструкции характерны для академической прозы)."
-        : "Предложения стали короче и динамичнее.";
-  }
+  const volumeInterpretation =
+    toolUsed === "shorten"
+      ? wordDelta < 0
+        ? `Число слов сократилось на ${Math.abs(wordDelta)}.`
+        : "В режиме «Сокращение» число слов не уменьшилось; проверьте результат."
+      : "Фактическая разница в длине текста.";
 
   const items: MetricsComparisonItem[] = [
     {
@@ -411,34 +342,34 @@ export function compareTextMetrics(
       editedValue: `${edited.wordCount} сл. · ${edited.charCount} зн.`,
       deltaLabel: `${formatSigned(wordDelta, " сл.")} (${formatSigned(charDelta, " зн.")})`,
       interpretation: volumeInterpretation,
-      tone: volumeTone,
+      tone: "neutral",
     },
     {
       id: "water",
-      label: "Водность",
+      label: "Доля служебных и коротких слов",
       sourceValue: `${source.waterPercent}%`,
       editedValue: `${edited.waterPercent}%`,
       deltaLabel: formatSigned(waterDelta, "%"),
-      interpretation: waterInterpretation,
-      tone: waterTone,
+      interpretation: "Локальный подсчёт по списку служебных слов; не оценка ясности или качества.",
+      tone: "neutral",
     },
     {
       id: "spam",
-      label: "Заспамленность (повторы)",
+      label: "Повторяемость словесных основ",
       sourceValue: `${source.spamPercent}%`,
       editedValue: `${edited.spamPercent}%`,
       deltaLabel: formatSigned(spamDelta, "%"),
-      interpretation: spamInterpretation,
-      tone: spamTone,
+      interpretation: "Эвристика повторов основ; повтор термина может быть уместен.",
+      tone: "neutral",
     },
     {
       id: "diversity",
-      label: "Разнообразие словаря",
+      label: "Разнообразие словесных основ",
       sourceValue: `${source.lexicalDiversityPercent}%`,
       editedValue: `${edited.lexicalDiversityPercent}%`,
       deltaLabel: formatSigned(diversityDelta, "%"),
-      interpretation: diversityInterpretation,
-      tone: diversityTone,
+      interpretation: "Отношение уникальных основ к подсчитанным содержательным словам.",
+      tone: "neutral",
     },
     {
       id: "rhythm",
@@ -446,35 +377,22 @@ export function compareTextMetrics(
       sourceValue: `${source.avgSentenceLength} сл. (±${source.sentenceLengthStdDev})`,
       editedValue: `${edited.avgSentenceLength} сл. (±${edited.sentenceLengthStdDev})`,
       deltaLabel: formatSigned(avgLenDelta, " сл."),
-      interpretation: rhythmInterpretation,
+      interpretation: "Средняя длина предложений в словах и стандартное отклонение.",
       tone: "neutral",
     },
     {
       id: "cliches",
-      label: "Шаблонные связки",
+      label: "Совпадения с локальным списком фраз",
       sourceValue: `${source.clichesFound.length}`,
       editedValue: `${edited.clichesFound.length}`,
       deltaLabel: formatSigned(clichesDelta),
-      interpretation:
-        clichesDelta < 0
-          ? "Количество типовых вводных штампов сократилось."
-          : clichesDelta > 0
-            ? "Появились дополнительные вводные конструкции — проверьте их уместность."
-            : "Количество шаблонных связок не изменилось.",
-      tone: clichesDelta < 0 ? "positive" : clichesDelta > 0 ? "attention" : "neutral",
+      interpretation: "Локальный список не оценивает уместность совпавшей фразы в контексте.",
+      tone: "neutral",
     },
   ];
 
-  const summaryParts: string[] = [];
-  if (spamDelta <= -2) summaryParts.push("снизилась частота повторов");
-  if (waterDelta <= -1.5) summaryParts.push("уменьшилась доля стоп-слов");
-  if (diversityDelta >= 2) summaryParts.push("выросло лексическое разнообразие");
-  if (clichesDelta < 0) summaryParts.push("убраны шаблонные связки");
-
   const contextualSummary =
-    summaryParts.length > 0
-      ? `После обработки (${category}) зафиксированы следующие сдвиги: ${summaryParts.join(", ")}. Окончательную уместность правок оценивайте с опорой на смысл работы и сохранность терминов.`
-      : `Формальные показатели изменились умеренно относительно исходника (${category}). Сдвиг метрик не означает автоматического улучшения или ухудшения качества — ориентируйтесь на точность аргументации и стиль.`;
+    "Сравнение показывает только формальные подсчёты двух версий. Изменение метрик само по себе не означает улучшения или ухудшения текста; проверяйте смысл, точность и уместность формулировок.";
 
   return { items, contextualSummary };
 }

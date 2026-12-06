@@ -29,6 +29,7 @@ import {
   analyzeTextMetrics,
   type VersionedAnalysisEntry,
 } from "../utils/textMetrics";
+import { IssueTextEditor } from "./IssueTextEditor";
 
 interface ResultPanelProps {
   result: ProcessingResultState | null;
@@ -40,6 +41,7 @@ interface ResultPanelProps {
   canUndo: boolean;
   activeJob?: JobPublicSnapshot | null;
   editedAnalysisEntry?: VersionedAnalysisEntry;
+  focusIssueId?: string | null;
   onReplaceSource: () => void;
   onRetry: () => void;
   onUndo: () => void;
@@ -73,6 +75,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
   canUndo,
   activeJob,
   editedAnalysisEntry,
+  focusIssueId,
   onReplaceSource,
   onRetry,
   onUndo,
@@ -181,6 +184,11 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
               </span>
               <span className="text-xs text-slate-500 truncate">{toolTitle}</span>
             </>
+          )}
+          {result?.model && (
+            <span className="text-[11px] text-slate-500 truncate">
+              {result.provider ? `${result.provider} · ` : ""}{result.model}
+            </span>
           )}
         </div>
 
@@ -462,18 +470,14 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
         ) : (
           <>
             {/* Edited Text (Editable or Read-only scrollable view) */}
-            {isEditingResult && onUpdateEditedText ? (
-              <textarea
-                value={result.editedText}
-                onChange={(e) => onUpdateEditedText(e.target.value)}
-                rows={14}
-                className="w-full min-h-[300px] max-h-[540px] resize-y rounded-lg border border-blue-300 bg-white p-4 text-[15px] leading-[1.68] text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 editor-scroll"
-              />
-            ) : (
-              <div className="rounded-lg border border-slate-200 bg-slate-50/40 p-4 text-[15px] leading-[1.68] text-slate-900 whitespace-pre-wrap select-text max-h-[540px] overflow-y-auto editor-scroll">
-                {result.editedText}
-              </div>
-            )}
+            <IssueTextEditor
+              text={result.editedText}
+              issues={matchingEntry?.result?.issues || []}
+              onChange={onUpdateEditedText || (() => undefined)}
+              focusIssueId={focusIssueId}
+              readOnly={!isEditingResult || !onUpdateEditedText}
+              className="h-[360px] min-h-[300px] max-h-[540px] editor-scroll"
+            />
 
             {/* Changes Summary */}
             <div className="rounded-lg border border-slate-200 bg-white p-3.5 space-y-1.5">
@@ -481,14 +485,14 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
               <p className="text-xs text-slate-600 leading-relaxed">{result.changesSummary}</p>
             </div>
 
-            {/* Automatic Two-Level Quality & SEO Strip */}
+            {/* Descriptive local metrics */}
             {editedMetrics && (
               <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
                 <div className="px-3.5 py-2.5 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <BarChart3 className="h-3.5 w-3.5 text-blue-900 shrink-0" />
                     <span className="text-xs font-semibold text-slate-900">
-                      Показатели качества и SEO
+                      Локальные текстовые показатели
                     </span>
                     <span className="text-[11px] text-slate-500 truncate">
                       · {documentCategory}
@@ -508,7 +512,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                 {/* Level A: Instant Local Metrics */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 border-b border-slate-100">
                   <div className="p-3 space-y-0.5">
-                    <div className="text-[11px] text-slate-500">Водность</div>
+                    <div className="text-[11px] text-slate-500">Служебные слова</div>
                     <div className="text-sm font-bold text-slate-900 tabular-nums">
                       {editedMetrics.waterPercent}%
                       {waterDelta !== null && waterDelta !== 0 && (
@@ -519,7 +523,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                     </div>
                   </div>
                   <div className="p-3 space-y-0.5">
-                    <div className="text-[11px] text-slate-500">Заспамленность</div>
+                    <div className="text-[11px] text-slate-500">Повторяемость основ</div>
                     <div className="text-sm font-bold text-slate-900 tabular-nums">
                       {editedMetrics.spamPercent}%
                       {spamDelta !== null && spamDelta !== 0 && (
@@ -530,7 +534,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                     </div>
                   </div>
                   <div className="p-3 space-y-0.5">
-                    <div className="text-[11px] text-slate-500">Разнообразие</div>
+                    <div className="text-[11px] text-slate-500">Разнообразие основ</div>
                     <div className="text-sm font-bold text-slate-900 tabular-nums">
                       {editedMetrics.lexicalDiversityPercent}%
                       {diversityDelta !== null && diversityDelta !== 0 && (
@@ -541,13 +545,16 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                     </div>
                   </div>
                   <div className="p-3 space-y-0.5">
-                    <div className="text-[11px] text-slate-500">Ритм и штампы</div>
+                    <div className="text-[11px] text-slate-500">Предложения и фразы</div>
                     <div className="text-xs font-semibold text-slate-900 tabular-nums pt-0.5">
-                      {editedMetrics.avgSentenceLength} сл./фраз. ·{" "}
-                      {editedMetrics.clichesFound.length} клише
+                      {editedMetrics.avgSentenceLength} слов/предл. ·{" "}
+                      {editedMetrics.clichesFound.length} совпадений
                     </div>
                   </div>
                 </div>
+                <p className="px-3.5 py-2 text-[11px] text-slate-500">
+                  Локальные описательные подсчёты, не оценка качества, SEO или авторства.
+                </p>
 
                 {editedMetrics.topKeywords.length > 0 && (
                   <div className="px-3.5 py-2 border-b border-slate-100 text-[11px] text-slate-600">
@@ -590,15 +597,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                     <div className="space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <div className="text-slate-800">
-                          <span className="font-semibold">Стилометрический ориентир: </span>
-                          <span className="font-bold tabular-nums text-slate-900">
-                            {matchingEntry.result.aiProbability}%
-                          </span>
-                          <span className="text-slate-500">
-                            {" "}
-                            · {matchingEntry.result.verdictLabel} (не является доказательством
-                            авторства)
-                          </span>
+                          <span className="font-semibold">Редакторский разбор</span>
                         </div>
                         <span className="text-[11px] text-slate-500 tabular-nums">
                           Проверено в {formatTime(matchingEntry.result.analyzedAt)}
@@ -612,7 +611,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                       )}
 
                       {(matchingEntry.result.academicNotes.length > 0 ||
-                        matchingEntry.result.seoRecommendations.length > 0) && (
+                        matchingEntry.result.editorialRecommendations.length > 0) && (
                         <div className="pt-1 space-y-1 text-[11px] text-slate-700">
                           {matchingEntry.result.academicNotes[0] && (
                             <div>
@@ -622,10 +621,10 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                               {matchingEntry.result.academicNotes[0]}
                             </div>
                           )}
-                          {matchingEntry.result.seoRecommendations[0] && (
+                          {matchingEntry.result.editorialRecommendations[0] && (
                             <div>
                               <span className="font-semibold text-slate-800">Рекомендация: </span>
-                              {matchingEntry.result.seoRecommendations[0]}
+                              {matchingEntry.result.editorialRecommendations[0]}
                             </div>
                           )}
                         </div>

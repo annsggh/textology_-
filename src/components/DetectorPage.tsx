@@ -82,10 +82,10 @@ export const DetectorPage: React.FC<DetectorPageProps> = ({
   return (
     <div className="mx-auto max-w-6xl px-4 sm:px-8 py-8 space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Анализ текста: стиль, повторы и SEO</h1>
+        <h1 className="text-2xl font-bold text-slate-900">Редакторский анализ текста</h1>
         <p className="mt-1 text-sm text-slate-500">
-          Мгновенный расчёт водности, заспамленности (тошноты) и частотности слов для текстов
-          любого объёма, а также стилометрический AI-разбор по требованию
+          Локальные описательные подсчёты и AI-разбор конкретных редакторских проблем по запросу.
+          Проверка внешних источников и оригинальности не выполняется.
         </p>
       </div>
 
@@ -155,7 +155,7 @@ export const DetectorPage: React.FC<DetectorPageProps> = ({
             value={text}
             onChange={(e) => handleTextChange(e.target.value)}
             rows={7}
-            placeholder="Вставьте или загрузите (.docx, .txt, .md) курсовую, ВКР, статью или фрагмент после рерайта, чтобы рассчитать водность, заспамленность и выполнить стилометрический анализ..."
+            placeholder="Вставьте или загрузите (.docx, .txt, .md) текст для локальных подсчётов и редакторского анализа..."
             className="w-full resize-y min-h-[160px] rounded-lg border border-slate-200 bg-white p-3.5 text-[15px] leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15"
           />
         </div>

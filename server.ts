@@ -27,6 +27,14 @@ import {
   type ChunkExecutionOutput,
   type ChunkPromptInput,
 } from "./server/jobRunner.ts";
+import { locateUniqueEditorialIssues } from "./src/utils/editorialIssues.ts";
+import { analyzeTextMetrics } from "./src/utils/textMetrics.ts";
+import {
+  createLocalApiKeyRouter,
+  getLocalApiKeyForRequest,
+  isLocalApiKeyConfiguredForRequest,
+  isLocalDevelopmentRequest,
+} from "./server/localApiKey.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -54,6 +62,7 @@ interface ProcessRequestBody {
     preserveStructure?: boolean;
     preserveTerminology?: boolean;
     preserveCitations?: boolean;
+    preserveAuthorStyle?: boolean;
     humanizeRhythm?: boolean;
   };
   customInstructions?: string;
@@ -100,22 +109,22 @@ const BALANCED_REWRITE_BASE_INSTRUCTION = `Ты — профессиональн
 function buildSystemInstruction(tool: ToolId): string {
   const toolSpecificDirectives: Record<ToolId, string> = {
     balanced_rewrite: `Режим обработки: «Сбалансированный рерайт».
-Выполняй сбалансированную редакторскую переработку: улучшай связность, ясность и плавность изложения, устраняй речевые шероховатости и повторы, но сохраняй голос автора и точность содержания.`,
+Это консервативная редактура, а не обязательное перефразирование. Для каждого предложения мысленно определи качество: A — оставь как есть, кроме объективных ошибок; B — внеси только точечные правки; C — отредактируй проблемные предложения и связки; D — глубоко переработай только явно неудачные фрагменты, сохранив мысль. Сохраняй удачные предложения и авторскую манеру; улучшай ясность, логику и связность, убирай тяжеловесность и повторы без механической замены слов. Не занимайся обходом антиплагиата или маскировкой авторства.`,
 
     academic_style: `Режим обработки: «Научный стиль».
-Приведи текст к нормам современного русского научного стиля (как в качественных ВКР, курсовых работах и научных статьях): замени разговорные и просторечные обороты, уточни логические связки, обеспечь объективность и точность тона, избегая при этом тяжеловесного канцелярита и штампов.`,
+Для каждого предложения мысленно определи качество: A — не меняй, кроме объективных ошибок; B — точечные правки; C — редактура отдельных предложений и связок; D — глубокая переработка только неудачного фрагмента с сохранением мысли. Используй естественный современный академический русский язык: замени неуместную разговорность, сохраняя точность и голос автора. Не усложняй лексику искусственно, не добавляй канцеляризмов и шаблонных связок; хорошее академическое изложение оставляй без изменений. Не занимайся обходом антиплагиата или маскировкой авторства.`,
 
     proofreading: `Режим обработки: «Корректура».
-Исправь орфографические, пунктуационные, грамматические, синтаксические и согласовательные ошибки, а также явные опечатки. НЕ перефразируй и НЕ перестраивай предложения без крайней грамматической необходимости — сохраняй авторский синтаксис и лексику максимально близко к оригиналу.`,
+Исправляй только орфографию, пунктуацию, грамматику, согласование и явные опечатки. Классификация качества: A — оставь как есть, если нет объективной ошибки; B — внеси только необходимую коррекцию; C/D не являются основанием для стилистической переработки в этом режиме. НЕ перефразируй, НЕ перестраивай правильные предложения и сохраняй авторский синтаксис и лексику максимально близко к оригиналу. Не занимайся обходом антиплагиата или маскировкой авторства.`,
 
     shorten: `Режим обработки: «Сокращение».
-Сделай текст более ёмким и концентрированным: убери словесную «воду», избыточные вводные конструкции, дублирующие пояснения и многословие. Обязательно сохрани все ключевые тезисы, факты, числа, даты, имена, термины и ссылки на источники.`,
+Именно сокращай объём, а не расширяй текст: убери повторы, плеоназмы, лишние вводные слова и многословные обороты. Ориентир — сделать итог примерно на 10–20% короче по числу слов, если это можно сделать без потери значимого содержания. Сохраняй аргументы, оговорки, факты, числа, даты, имена, термины, цитаты, ссылки, библиографию и структуру документа. Не добавляй пояснений, примеров, переходов или новых утверждений. Не заменяй термины синонимами. Если отдельная формулировка уже краткая и точная, оставь её без изменений.`,
 
     expand: `Режим обработки: «Расширение».
 Аккуратно раскрой и детализируй уже высказанные автором мысли: улучши логические переходы между предложениями и абзацами, разверни слишком сжатые или обрывочные формулировки в полные академические предложения. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО добавлять новые факты, статистику, примеры извне, цитаты или вымышленные источники.`,
 
     deduplicate: `Режим обработки: «Устранение повторов».
-Сосредоточься на поиске и устранении лексических повторов, тавтологий, плеоназмов и однотипных начал соседних предложений (анафорических повторов), подбирая точные контекстные синонимы и перестраивая синтаксис. Научные термины и защищённые фрагменты заменять синонимами нельзя.`,
+Исправляй только заметные случайные повторы, тавтологии, плеоназмы и однотипные начала соседних предложений, если они мешают чтению. Не заменяй слово синонимом только ради разнообразия: повтор термина, ключевого понятия или точной формулировки сохраняй, когда он нужен для смысла и связности. Не меняй научные термины и защищённые фрагменты; при сомнении оставляй исходник.`,
   };
 
   return `${BALANCED_REWRITE_BASE_INSTRUCTION}\n\n${toolSpecificDirectives[tool]}`;
@@ -143,6 +152,7 @@ function buildUserPrompt(body: ProcessRequestBody): string {
   const preserveStructure = settings.preserveStructure !== false;
   const preserveTerminology = settings.preserveTerminology !== false;
   const preserveCitations = settings.preserveCitations !== false;
+  const preserveAuthorStyle = settings.preserveAuthorStyle !== false;
   const humanizeRhythm = settings.humanizeRhythm !== false;
 
   const protectedList = Array.isArray(body.protectedFragments)
@@ -158,13 +168,24 @@ function buildUserPrompt(body: ProcessRequestBody): string {
     `- Сохранение цитат, ссылок и библиографических указателей: ${preserveCitations ? "да (цитаты в кавычках, квадратные/круглые ссылки вида [1], (Иванов, 2022) оставлять без изменений)" : "сохранять фактический смысл ссылок"}`,
   ];
 
+  if (
+    preserveAuthorStyle &&
+    (body.tool === "balanced_rewrite" ||
+      body.tool === "academic_style" ||
+      body.tool === "proofreading")
+  ) {
+    instructionsParts.push(
+      "- Сохранение авторского стиля: да (сохраняй лексику, интонацию и удачные формулировки; вмешивайся только в пределах выбранного режима и степени изменений)"
+    );
+  }
+
   if (humanizeRhythm) {
     instructionsParts.push(
-      `\nТребования естественного авторского ритма (снижение шаблонности ИИ):
-1. Чередуй длину и строй предложений: сочетай короткие, ёмкие фразы (6–10 слов) со сложными развёрнутыми конструкциями (18–26 слов). Не выравнивай все предложения под один метр.
-2. Категорически избегай типичных нейросетевых вводных штампов и связок («в настоящее время», «на сегодняшний день», «следует отметить, что», «необходимо подчеркнуть», «важно отметить», «кроме того», «более того», «таким образом» в начале итоговых фраз, «играет важную роль», «является ключевым фактором», «не только..., но и...»). Передавай логические переходы через сам смысл и порядок слов.
-3. Предпочитай точные активные глаголы вместо цепочек отглагольных существительных и тяжёлого канцелярита («осуществление проверки показало» -> «проверка показала»).
-4. Избегай искусственной симметрии и повторяющихся трёхчленных перечислений там, где авторская мысль звучит проще и живее.`
+      `\nЕстественность и ритм изложения:
+1. Меняй длину и строй предложений только если это улучшает ясность и связность; не стремись к заданным размерам или искусственному разнообразию.
+2. Убирай шаблонные вводные обороты и канцеляризмы, если они неуместны или дублируют мысль. Не вырезай связки, необходимые для логики текста.
+3. Предпочитай точные глаголы тяжёлым цепочкам отглагольных существительных, если смысл сохраняется.
+4. Не добавляй симметричные перечисления и декоративные переходы; сохраняй естественную для автора подачу.`
     );
   }
 
@@ -312,6 +333,7 @@ function normalizeJobSettings(raw: ProcessRequestBody): JobProcessingSettings {
     preserveStructure: s.preserveStructure !== false,
     preserveTerminology: s.preserveTerminology !== false,
     preserveCitations: s.preserveCitations !== false,
+    preserveAuthorStyle: s.preserveAuthorStyle !== false,
     humanizeRhythm: s.humanizeRhythm !== false,
   };
 }
@@ -522,10 +544,13 @@ function buildStratifiedAnalysisSample(
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: "25mb" }));
+  app.use(createLocalApiKeyRouter());
 
-  app.get("/api/health", (_req, res) => {
+  app.get("/api/health", (req, res) => {
     try {
-      const config = getProviderRuntimeConfig();
+      res.setHeader("Cache-Control", "no-store");
+      const localKeyAvailable = isLocalDevelopmentRequest(req);
+      const config = getProviderRuntimeConfig(getLocalApiKeyForRequest(req));
       const tariffGuard = getPaidTariffGuardState();
       res.json({
         ok: true,
@@ -535,6 +560,10 @@ async function startServer() {
         strictFreeOnly: config.strictFreeOnly,
         strictNoFallback: config.strictNoFallback,
         paidTariffTripped: tariffGuard.tripped,
+        localKeyEntryAvailable: localKeyAvailable,
+        ...(localKeyAvailable
+          ? { localKeyConfigured: isLocalApiKeyConfiguredForRequest(req) }
+          : {}),
       });
     } catch (err) {
       res.status(500).json({
@@ -559,7 +588,7 @@ async function startServer() {
 
     let config: ProviderRuntimeConfig;
     try {
-      config = getProviderRuntimeConfig();
+      config = getProviderRuntimeConfig(getLocalApiKeyForRequest(req));
     } catch (err) {
       if (err instanceof ProviderRequestError) {
         res.status(err.status).json({ code: err.code, error: err.message });
@@ -638,7 +667,7 @@ async function startServer() {
 
     let config: ProviderRuntimeConfig;
     try {
-      config = getProviderRuntimeConfig();
+      config = getProviderRuntimeConfig(getLocalApiKeyForRequest(req));
     } catch (err) {
       if (err instanceof ProviderRequestError) {
         res.status(err.status).json({ code: err.code, error: err.message });
@@ -670,15 +699,18 @@ async function startServer() {
           ? body.title.trim()
           : "Большой документ Textology";
 
-      const job = createDocumentJob({
-        title,
-        text: rawText,
-        settings: normalizedSettings,
-        customInstructions,
-        protectedFragments,
-      });
+      const job = createDocumentJob(
+        {
+          title,
+          text: rawText,
+          settings: normalizedSettings,
+          customInstructions,
+          protectedFragments,
+        },
+        config
+      );
 
-      const startedJob = startOrResumeJobExecution(job.id, executeSingleTextChunk) || job;
+      const startedJob = startOrResumeJobExecution(job.id, executeSingleTextChunk, config) || job;
       res.status(201).json(toJobSnapshot(startedJob, { includeText: false }));
     } catch (err) {
       if (err instanceof ProviderRequestError) {
@@ -767,7 +799,11 @@ async function startServer() {
 
   app.post("/api/jobs/:id/resume", (req, res) => {
     try {
-      const job = startOrResumeJobExecution(req.params.id, executeSingleTextChunk);
+      const job = startOrResumeJobExecution(
+        req.params.id,
+        executeSingleTextChunk,
+        getProviderRuntimeConfig(getLocalApiKeyForRequest(req))
+      );
       if (!job) {
         res.status(404).json({ code: "JOB_NOT_FOUND", error: "Задача обработки не найдена." });
         return;
@@ -812,18 +848,18 @@ async function startServer() {
       };
     };
 
-    const rawText = typeof body.text === "string" ? body.text.trim() : "";
-    if (!rawText) {
+    const rawText = typeof body.text === "string" ? body.text : "";
+    if (!rawText.trim()) {
       res.status(400).json({
         code: "EMPTY_TEXT",
-        error: "Введите текст для анализа на признаки ИИ, водность и заспамленность.",
+        error: "Введите текст для анализа редакторских замечаний и локальных текстовых показателей.",
       });
       return;
     }
 
     let config;
     try {
-      config = getProviderRuntimeConfig();
+      config = getProviderRuntimeConfig(getLocalApiKeyForRequest(req));
     } catch (err) {
       if (err instanceof ProviderRequestError) {
         res.status(err.status).json({ code: err.code, error: err.message });
@@ -845,54 +881,55 @@ async function startServer() {
 
     const { sampleText, isSampled } = buildStratifiedAnalysisSample(rawText, 20000);
 
-    const systemInstruction = `Ты — эксперт по компьютерной лингвистике, стилометрии и академическому редактированию текстов на русском языке.
+    const systemInstruction = `Ты — редактор русскоязычных академических текстов. Анализируй только содержание и формулировки переданного текста.
 
-Твоя задача — провести взвешенный стилометрический и редакторский анализ текста: выявить стилистические особенности, повторяющиеся конструкции, признаки избыточной шаблонности, особенности академического изложения, конкретные рекомендации по улучшению и замечания, требующие внимания автора.
-
-Правила оценки и анализа:
-1. Показатель ai_probability (0–100) — это НЕ доказательство авторства и не вердикт «человек или робот», а ориентировочная стилометрическая оценка выраженности шаблонных и выровненных конструкций. Строгий научный стиль сам по себе формален, поэтому не завышай оценку только за академическую терминологию или ссылки.
-2. Анализируй и отражай в соответствующих полях:
-   - style_features: 2–4 наблюдения о регистре, тональности, синтаксическом строе и ритме текста;
-   - repetitive_patterns: повторяющиеся конструкции, однотипные начала фраз, тавтологии или навязчивые обороты (если нет — пустой массив []);
-   - academic_notes: особенности академического изложения и конкретные замечания, требующие внимания автора (логические переходы, ясность тезисов, возможный канцелярит или стилистические шероховатости);
-   - ai_indicators: конкретные проявления избыточной шаблонности, выровненной длины фраз, симметричных перечислений или обтекаемой декларативности;
-   - human_indicators: признаки естественного, живого авторского письма и точной аргументации;
-   - seo_recommendations: 2–5 практических рекомендаций по улучшению стиля, снижению воды и заспамленности.
-3. В поле quote внутри ai_indicators цитируй ТОЛЬКО точные короткие фрагменты, дословно присутствующие в переданном тексте. Ничего не выдумывай.
-4. Возвращай структурированный JSON строго по схеме на русском языке.`;
+Правила:
+1. Не определяй авторство, не оценивай вероятность создания текста ИИ, не оптимизируй текст под детекторы и не обещай обнаружение заимствований или плагиата.
+2. Не утверждай внешние совпадения, достоверность источников, DOI, соответствие вузовским требованиям или фактологическую проверку: такие проверки здесь не выполняются.
+3. Возвращай наблюдения только с опорой на конкретные признаки в тексте. Если данных для вывода нет — верни пустой список и не делай вывод об отсутствии ошибок.
+4. Анализируй и отражай:
+   - style_features: 2–4 точных наблюдения о регистре, синтаксисе и связности;
+   - repetitive_patterns: повторяющиеся конструкции или повторы, если они действительно мешают;
+   - academic_notes: ясность тезисов, логические переходы, канцеляризмы и шероховатости;
+   - template_observations: конкретные шаблонные обороты с точными короткими цитатами из текста;
+   - text_strengths: конкретные удачные элементы аргументации или формулировки, если они есть;
+   - editorial_recommendations: практические редакторские рекомендации, а не SEO-советы.
+5. issues: перечисляй только локальные проблемы из категорий spelling, punctuation, grammar, style, repetition, boilerplate, logic, clarity. quote — точный непрерывный фрагмент исходного документа; для проблемы на уровне предложения цитируй предложение целиком. Не предлагай замену, если проблема не обоснована или текст уже удачен. suggestion — краткая замена только quote либо пустая строка, если безопасной замены нет. severity — редакторская степень важности: low, medium или high, а не фактологический риск.
+6. Если quote встречается в тексте несколько раз, укажи дословный непосредственный context_before и/или context_after (каждый до 120 символов), чтобы однозначно различить место. Если этого сделать нельзя, не включай замечание. Координаты не выдумывай.
+7. Цитаты из проверяемого текста — единственная основа для локальных замечаний. Верни структурированный JSON строго по схеме.`;
 
     const analysisJsonContract = `
 
 Возвращай ТОЛЬКО валидный JSON-объект (без markdown-обёртки \`\`\`json и лишнего текста) с обязательными полями:
 {
-  "ai_probability": 0,
-  "verdict_label": "строка — краткая нейтральная характеристика стиля",
   "summary": "строка — 2–3 предложения резюме на русском языке",
   "style_features": ["строки"],
   "repetitive_patterns": ["строки"],
   "academic_notes": ["строки"],
-  "ai_indicators": [{"indicator": "строка", "quote": "точная цитата из текста", "explanation": "строка"}],
-  "human_indicators": ["строки"],
-  "seo_recommendations": ["строки"]
+  "template_observations": [{"label": "описание конкретного шаблона", "quote": "точная цитата из текста", "explanation": "почему это шаблон"}],
+  "text_strengths": ["конкретные удачные элементы или пустой массив"],
+  "editorial_recommendations": ["рекомендации по редактуре"],
+  "issues": [{"category": "spelling|punctuation|grammar|style|repetition|boilerplate|logic|clarity", "severity": "low|medium|high", "quote": "точная цитата из текста", "explanation": "почему это проблема", "suggestion": "замена или пустая строка", "context_before": "точный контекст перед цитатой или пустая строка", "context_after": "точный контекст после цитаты или пустая строка"}]
 }`;
 
-    const metricsSummary = body.metrics
+    const serverMetrics = analyzeTextMetrics(rawText);
+    const metricsSummary = serverMetrics
       ? `Предварительные статистические метрики всего документа (${rawText.length} символов):
-- Слов: ${body.metrics.wordCount ?? "н/д"}
-- Предложений: ${body.metrics.sentenceCount ?? "н/д"}
-- Средняя длина предложения: ${body.metrics.avgSentenceLength ?? "н/д"} слов (стандартное отклонение: ${body.metrics.sentenceLengthStdDev ?? "н/д"})
-- Водность (стоп-слова): ${body.metrics.waterPercent ?? "н/д"}%
-- Заспамленность (повторы): ${body.metrics.spamPercent ?? "н/д"}%
-- Лексическое разнообразие: ${body.metrics.lexicalDiversityPercent ?? "н/д"}%
-- Обнаруженные шаблонные связки: ${
-          body.metrics.clichesFound && body.metrics.clichesFound.length > 0
-            ? body.metrics.clichesFound.join(", ")
-            : "не выявлены"
+- Слов: ${serverMetrics.wordCount}
+- Предложений (эвристическая сегментация): ${serverMetrics.sentenceCount}
+- Средняя длина предложения: ${serverMetrics.avgSentenceLength} слов (разброс: ${serverMetrics.sentenceLengthStdDev})
+- Доля служебных и коротких слов по локальному списку: ${serverMetrics.waterPercent}%
+- Индекс повторяемости основ (локальная эвристика, не оценка качества): ${serverMetrics.spamPercent}%
+- Разнообразие основ по упрощённому русскому stemmer: ${serverMetrics.lexicalDiversityPercent}%
+- Совпадения с локальным списком шаблонных связок: ${
+          serverMetrics.clichesFound.length > 0
+            ? serverMetrics.clichesFound.join(", ")
+            : "совпадений нет"
         }`
       : "";
 
     const sampleNotice = isSampled
-      ? `\n\nПримечание: полный объём документа составляет ${rawText.length} символов. Ниже приведена репрезентативная стратифицированная выборка из начала, середины и заключительной части документа — учти её вместе со статистикой всего документа:`
+      ? `\n\nПримечание: полный объём документа составляет ${rawText.length} символов. Ниже приведена выборка из начала, середины и заключительной части документа — анализируй только эти фрагменты вместе со статистикой всего документа:`
       : "\n\nПроанализируй следующий текст:";
 
     const prompt = `${metricsSummary}${sampleNotice}\n"""\n${sampleText}\n"""`;
@@ -925,16 +962,6 @@ async function startServer() {
               responseSchema: {
                 type: Type.OBJECT,
                 properties: {
-                  ai_probability: {
-                    type: Type.INTEGER,
-                    description:
-                      "Ориентировочная стилометрическая оценка выраженности шаблонных маркеров (0–100), не является доказательством авторства.",
-                  },
-                  verdict_label: {
-                    type: Type.STRING,
-                    description:
-                      "Краткая нейтральная характеристика стиля, например: «Низкая выраженность шаблонов», «Смешанные стилистические признаки», «Высокая шаблонность изложения».",
-                  },
                   summary: {
                     type: Type.STRING,
                     description: "Краткое редакторское резюме анализа в 2–3 предложения на русском языке.",
@@ -956,41 +983,80 @@ async function startServer() {
                     description:
                       "Особенности академического изложения и замечания, требующие внимания автора.",
                   },
-                  ai_indicators: {
+                  template_observations: {
                     type: Type.ARRAY,
                     items: {
                       type: Type.OBJECT,
                       properties: {
-                        indicator: { type: Type.STRING },
+                        label: { type: Type.STRING },
                         quote: { type: Type.STRING },
                         explanation: { type: Type.STRING },
                       },
-                      required: ["indicator", "quote", "explanation"],
+                      required: ["label", "quote", "explanation"],
                     },
-                    description: "Признаки избыточной шаблонности или искусственной гладкости с точными цитатами.",
+                    description: "Конкретные локальные шаблоны с точными цитатами; не выводить авторство.",
                   },
-                  human_indicators: {
+                  issues: {
                     type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                    description: "Сильные стороны и признаки естественного авторского изложения.",
-                  },
-                  seo_recommendations: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        category: {
+                          type: Type.STRING,
+                          enum: [
+                            "spelling",
+                            "punctuation",
+                            "grammar",
+                            "style",
+                            "repetition",
+                            "boilerplate",
+                            "logic",
+                            "clarity",
+                          ],
+                        },
+                        severity: {
+                          type: Type.STRING,
+                          enum: ["low", "medium", "high"],
+                        },
+                        quote: { type: Type.STRING },
+                        explanation: { type: Type.STRING },
+                        suggestion: { type: Type.STRING },
+                        context_before: { type: Type.STRING },
+                        context_after: { type: Type.STRING },
+                      },
+                      required: [
+                        "category",
+                        "severity",
+                        "quote",
+                        "explanation",
+                        "suggestion",
+                        "context_before",
+                        "context_after",
+                      ],
+                    },
                     description:
-                      "Конкретные рекомендации по улучшению текста, снижению воды и заспамленности.",
+                      "Точные локальные редакторские замечания. Для замечания ко всему предложению цитируй полное предложение.",
+                  },
+                  text_strengths: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: "Сильные стороны аргументации или формулировок, подтверждённые текстом.",
+                  },
+                  editorial_recommendations: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: "Практические рекомендации по редактуре самого текста.",
                   },
                 },
                 required: [
-                  "ai_probability",
-                  "verdict_label",
                   "summary",
                   "style_features",
                   "repetitive_patterns",
                   "academic_notes",
-                  "ai_indicators",
-                  "human_indicators",
-                  "seo_recommendations",
+                  "template_observations",
+                  "issues",
+                  "text_strengths",
+                  "editorial_recommendations",
                 ],
               },
             },
@@ -1028,19 +1094,9 @@ async function startServer() {
           );
         }
 
-        let parsed: {
-          ai_probability?: number;
-          verdict_label?: string;
-          summary?: string;
-          style_features?: string[];
-          repetitive_patterns?: string[];
-          academic_notes?: string[];
-          ai_indicators?: Array<{ indicator?: string; quote?: string; explanation?: string }>;
-          human_indicators?: string[];
-          seo_recommendations?: string[];
-        };
+        let parsedValue: unknown;
         try {
-          parsed = JSON.parse(rawJson);
+          parsedValue = JSON.parse(rawJson);
         } catch {
           throw new ProviderRequestError(
             "Не удалось разобрать структурированный JSON-ответ при анализе текста.",
@@ -1050,10 +1106,25 @@ async function startServer() {
           );
         }
 
-        const prob =
-          typeof parsed.ai_probability === "number"
-            ? Math.max(0, Math.min(100, Math.round(parsed.ai_probability)))
-            : 0;
+        if (!parsedValue || typeof parsedValue !== "object" || Array.isArray(parsedValue)) {
+          throw new ProviderRequestError(
+            "Модель вернула ответ анализа не в виде JSON-объекта.",
+            502,
+            "INVALID_ANALYSIS_RESPONSE",
+            true
+          );
+        }
+
+        const parsed = parsedValue as {
+          summary?: string;
+          style_features?: string[];
+          repetitive_patterns?: string[];
+          academic_notes?: string[];
+          template_observations?: Array<{ label?: string; quote?: string; explanation?: string }>;
+          issues?: unknown;
+          text_strengths?: string[];
+          editorial_recommendations?: string[];
+        };
 
         const cleanStringList = (arr: unknown): string[] =>
           Array.isArray(arr)
@@ -1062,16 +1133,31 @@ async function startServer() {
                 .map((x) => x.trim())
             : [];
 
-        const lowerNormalizedSource = rawText.toLowerCase().replace(/\s+/g, " ");
+        const issueCandidateCount = Array.isArray(parsed.issues) ? parsed.issues.length : 0;
+        const sampledIssueCandidates = Array.isArray(parsed.issues)
+          ? parsed.issues.filter(
+              (item): item is Record<string, unknown> =>
+                Boolean(
+                  item &&
+                    typeof item === "object" &&
+                    !Array.isArray(item) &&
+                    typeof item.quote === "string" &&
+                    item.quote.length > 0 &&
+                    sampleText.includes(item.quote)
+                )
+            )
+          : [];
+        const issues = locateUniqueEditorialIssues(rawText, sampledIssueCandidates);
+        const issueUnmappedCount = Math.max(0, issueCandidateCount - issues.length);
 
-        const verifiedIndicators = Array.isArray(parsed.ai_indicators)
-          ? parsed.ai_indicators
+        const verifiedTemplateObservations = Array.isArray(parsed.template_observations)
+          ? parsed.template_observations
               .filter(
-                (item): item is { indicator: string; quote?: string; explanation: string } =>
+                (item): item is { label: string; quote?: string; explanation: string } =>
                   Boolean(
                     item &&
-                      typeof item.indicator === "string" &&
-                      item.indicator.trim() &&
+                      typeof item.label === "string" &&
+                      item.label.trim() &&
                       typeof item.explanation === "string" &&
                       item.explanation.trim()
                   )
@@ -1079,36 +1165,38 @@ async function startServer() {
               .map((item) => {
                 const rawQuote = typeof item.quote === "string" ? item.quote.trim() : "";
                 const quoteExists =
-                  rawQuote.length >= 4 &&
-                  lowerNormalizedSource.includes(rawQuote.toLowerCase().replace(/\s+/g, " "));
+                  rawQuote.length > 0 &&
+                  sampleText.includes(rawQuote) &&
+                  rawText.includes(rawQuote);
+                if (!quoteExists) return null;
                 return {
-                  indicator: item.indicator.trim(),
-                  quote: quoteExists ? rawQuote : "",
+                  label: item.label.trim(),
+                  quote: rawQuote,
                   explanation: item.explanation.trim(),
                 };
               })
+              .filter(
+                (item): item is { label: string; quote: string; explanation: string } =>
+                  item !== null
+              )
           : [];
 
         res.json({
-          ai_probability: prob,
-          verdict_label:
-            typeof parsed.verdict_label === "string" && parsed.verdict_label.trim()
-              ? parsed.verdict_label.trim()
-              : prob >= 65
-                ? "Высокая выраженность шаблонов"
-                : prob >= 35
-                  ? "Смешанные стилистические признаки"
-                  : "Низкая выраженность шаблонов",
           summary:
             typeof parsed.summary === "string" && parsed.summary.trim()
               ? parsed.summary.trim()
-              : "Стилометрический и редакторский анализ выполнен.",
+              : "Редакторский анализ выполнен; проверьте замечания и рекомендации ниже.",
           style_features: cleanStringList(parsed.style_features),
           repetitive_patterns: cleanStringList(parsed.repetitive_patterns),
           academic_notes: cleanStringList(parsed.academic_notes),
-          ai_indicators: verifiedIndicators,
-          human_indicators: cleanStringList(parsed.human_indicators),
-          seo_recommendations: cleanStringList(parsed.seo_recommendations),
+          template_observations: verifiedTemplateObservations,
+          issues,
+          issue_candidate_count: issueCandidateCount,
+          issue_unmapped_count: issueUnmappedCount,
+          text_strengths: cleanStringList(parsed.text_strengths),
+          editorial_recommendations: cleanStringList(parsed.editorial_recommendations),
+          analysis_sampled: isSampled,
+          analysis_input_chars: sampleText.length,
           analyzed_at: new Date().toISOString(),
           model: responseModel,
           provider: config.provider,

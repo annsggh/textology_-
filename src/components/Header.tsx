@@ -16,7 +16,7 @@ interface HeaderProps {
 const PAGE_TITLES: Record<NavPage, string> = {
   home: "Главная",
   editor: "Редактор",
-  detector: "Детектор ИИ и SEO",
+  detector: "Анализ текста",
   documents: "Мои работы",
   history: "История операций",
   settings: "Настройки",

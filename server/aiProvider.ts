@@ -63,8 +63,10 @@ export function resetPaidTariffGuardForConfigChange(): void {
   paidTariffGuard.detectedAt = null;
 }
 
-export function getProviderRuntimeConfig(): ProviderRuntimeConfig {
+export function getProviderRuntimeConfig(localApiKey = ""): ProviderRuntimeConfig {
   const rawProvider = (process.env.AI_PROVIDER || "siliconflow").trim().toLowerCase();
+  const localKey =
+    process.env.NODE_ENV?.toLowerCase() === "production" ? "" : localApiKey.trim();
 
   if (rawProvider === "gemini") {
     const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
@@ -83,7 +85,7 @@ export function getProviderRuntimeConfig(): ProviderRuntimeConfig {
   }
 
   if (rawProvider === "siliconflow" || rawProvider === "openai-compatible") {
-    const rawKey = (
+    const rawKey = localKey || (
       process.env.AI_API_KEY ||
       process.env.SILICONFLOW_API_KEY ||
       process.env.SILICONFLOW_KEY ||

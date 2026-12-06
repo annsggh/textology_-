@@ -36,6 +36,7 @@ export interface JobProcessingSettings {
   preserveStructure: boolean;
   preserveTerminology: boolean;
   preserveCitations: boolean;
+  preserveAuthorStyle: boolean;
   humanizeRhythm: boolean;
 }
 
